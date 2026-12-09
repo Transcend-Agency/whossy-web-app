@@ -127,6 +127,13 @@ const UserProfile = () => {
                         <img src="/assets/icons/notification-alert.svg" alt={``} />
                         <p>Add more info to your profile to stand out. Click on the edit button to get started</p>
                     </div>
+                    {/* Advanced Search can filter on religion, but only people who
+                        filled it in can be found that way. Same prompt as mobile. */}
+                    {userData && userData.religion == null &&
+                        <div {...pressable(() => { setActivePage('edit-profile'); setActiveSubPage(0) })} className='user-profile__banner user-profile__banner--info cursor-pointer'>
+                            <img src="/assets/icons/notification-alert.svg" alt={``} />
+                            <p>Add your religion so people who search for it can find you. <span className='font-semibold text-[#485FE6]'>Add</span></p>
+                        </div>}
                     <div data-cy="whossy-safety-guide" {...pressable(() => setActivePage('safety-guide'))} className='user-profile__banner user-profile__banner--safety-guide'>
                         <img src="/assets/icons/safety-guide.svg" alt={``} />
                         <p>Whossy Safety Guide </p>
