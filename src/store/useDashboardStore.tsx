@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {AdvancedSearchPreferences, User} from '@/types/user.ts';
 import { filterOptions } from '@/constants';
+import { ExploreEmptyReason } from '@/utils/exploreFilters';
 import {PopulatedLikeData, PopulatedLikedByData} from "@/types/likingAndMatching.ts";
 
 interface DashboardState {
@@ -22,8 +23,8 @@ interface DashboardState {
 	// fall through to showing everyone. null = ordinary empty results.
 	// Why the current filter has nothing to show when it isn't simply "no
 	// matches": no interests on the profile, or no age range chosen yet.
-	exploreEmptyReason: "no-interests" | "no-age-range" | null;
-	setExploreEmptyReason: (exploreEmptyReason: "no-interests" | "no-age-range" | null) => void;
+	exploreEmptyReason: ExploreEmptyReason;
+	setExploreEmptyReason: (exploreEmptyReason: ExploreEmptyReason) => void;
 	// C5 — whether another page of results exists for the current filter.
 	hasMoreProfiles: boolean;
 	setHasMoreProfiles: (hasMoreProfiles: boolean) => void;
