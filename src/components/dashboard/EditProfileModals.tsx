@@ -133,6 +133,53 @@ export const RelationshipPreferenceSettingsModal: React.FC<DashboardSettingsModa
     )
 }
 
+// Who you want to meet (users.meet: 0 men, 1 women, 2 everyone). Discover and
+// every Explore filter follow it, as does the swipe deck.
+const MEET_OPTIONS = ["Men", "Women", "Everyone"]
+export const MeetSettingsModal: React.FC<DashboardSettingsModalProps & { userMeet: number | null | undefined, handleSave: (meet: number) => Promise<void> }> = ({ showing, hideModal, userMeet, handleSave }) => {
+    const [selected, setSelected] = useState<number | null>(userMeet ?? null)
+    const [isLoading, setIsLoading] = useState(false)
+    useEffect(() => { setSelected(userMeet ?? null) }, [userMeet])
+    return (
+        <DashboardSettingsModal showing={showing} hideModal={hideModal} title="I want to meet" save={<button className="modal__body__header__save-button" disabled={selected === null} onClick={async () => {
+            if (selected === null) return
+            setIsLoading(true);
+            await handleSave(selected);
+            setIsLoading(false)
+        }}>{!isLoading ? 'Save' : <Oval color="#485FE6" secondaryColor="#485FE6" width={20} height={20} />}</button>}>
+            <div className="modal__select-options">
+                {MEET_OPTIONS.map((option, i) => (
+                    <div key={option} {...pressable(() => setSelected(i))} className={`modal__select-options__option ${selected === i && 'modal__select-options__option--selected'}`}>{option}</div>
+                ))}
+            </div>
+        </DashboardSettingsModal>
+    )
+}
+
+// Where you live, saved as a two-letter country code (users.country_of_residence).
+export const ResidenceSettingsModal: React.FC<DashboardSettingsModalProps & { code: string | null | undefined, handleSave: (code: string) => Promise<void> }> = ({ showing, hideModal, code, handleSave }) => {
+    const [selected, setSelected] = useState(code ?? '')
+    const [isLoading, setIsLoading] = useState(false)
+    useEffect(() => { setSelected(code ?? '') }, [code])
+    return (
+        <DashboardSettingsModal showing={showing} hideModal={hideModal} title="Where you live" save={<button className="modal__body__header__save-button" disabled={!selected} onClick={async () => {
+            if (!selected) return
+            setIsLoading(true);
+            await handleSave(selected);
+            setIsLoading(false)
+        }}>{!isLoading ? 'Save' : <Oval color="#485FE6" secondaryColor="#485FE6" width={20} height={20} />}</button>}>
+            <div className="w-full">
+                <select aria-label="Country you live in" value={selected} onChange={(e) => setSelected(e.target.value)} className="block w-full border-gray-300 py-4 px-2 rounded-md shadow-sm text-[1.4rem]" style={{ border: '1px solid #a1a1a1' }}>
+                    <option value="" disabled>Choose a country</option>
+                    {countries.map((country) => (
+                        <option key={country.code} value={country.code}>{country.flag}  {country.name}</option>
+                    ))}
+                </select>
+            </div>
+        </DashboardSettingsModal>
+    )
+}
+
 export const LoveLanguageSettingsModal: React.FC<DashboardSettingsModalProps & { userLoveLanguage: number, handleSave: (love_language: number) => void }> = ({ showing, hideModal, userLoveLanguage, handleSave }) => {
     const [options] = useState(love_language)
     const [selectedOption, setSelectedOption] = useState(options[userLoveLanguage])
