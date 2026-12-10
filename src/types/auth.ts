@@ -8,6 +8,7 @@ export type AccountNamesFormData = {
 export type AccountCountryPhoneData = {
     phone_number?: string;
     country_of_origin?: string;
+    country_of_residence?: string;
 }
 
 export type AccountGenderData = {

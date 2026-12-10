@@ -13,9 +13,13 @@ interface ExploreGridProfileProps {
     isVerified?: boolean;
     hasBeenLiked?: boolean
     isNewUser?: boolean
+    // Online now: a green dot after the age, as on mobile.
+    isOnline?: boolean
+    // A short line under the name, e.g. "3 shared interests".
+    badge?: string
 }
 
-const ExploreGridProfile: FC<ExploreGridProfileProps> = ({profile_image, distance, first_name, age, onProfileClick, isVerified, hasBeenLiked, isNewUser
+const ExploreGridProfile: FC<ExploreGridProfileProps> = ({profile_image, distance, first_name, age, onProfileClick, isVerified, hasBeenLiked, isNewUser, isOnline, badge
 }) => {
 
     return (
@@ -49,6 +53,8 @@ const ExploreGridProfile: FC<ExploreGridProfileProps> = ({profile_image, distanc
                                 {first_name.length >= 8 ? `${first_name.slice(0,7)}... ` : first_name},
                             </span>
                             <span className='text-[14px] md:text-[16px]'> {age}</span>
+                            {isOnline && <span aria-label="Online now" className='inline-block size-[8px] rounded-full bg-[#2ECC71] ml-[6px] align-middle' />}
+                            {badge && <div className='text-[12px] md:text-[13px] opacity-90 mt-[2px]'>{badge}</div>}
                         </div>
                         {isVerified && <img src='/assets/icons/verified.svg' className={`size-[18px]`} alt="Verified" />}
                     </div>

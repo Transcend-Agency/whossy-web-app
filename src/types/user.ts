@@ -19,6 +19,10 @@ export type User = {
   notifications?: boolean | null;
   auth_provider?: string | null;
   country_of_origin?: string | null;
+  // Where they live, picked from a list (Explore "Outside my country", Advanced Search).
+  country_of_residence?: string | null;
+  // Set by Explore's Similar interest list for the card's "N shared interests"; never stored.
+  explore_shared_interests?: number;
   email?: string | null;
   first_name?: string | null;
   last_name?: string | null;

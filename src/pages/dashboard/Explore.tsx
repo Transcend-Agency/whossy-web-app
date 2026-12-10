@@ -6,16 +6,15 @@ import Skeleton from 'react-loading-skeleton';
 import 'react-loading-skeleton/dist/skeleton.css';
 import DashboardPageContainer from '../../components/dashboard/DashboardPageContainer';
 import ExploreGridProfile from '../../components/dashboard/ExploreGridProfile';
-import { CountrySettingsModal, GenderSettingsModal, RelationshipPreferenceSettingsModal, ReligionSettingsModal } from '@/components/dashboard/EditProfileModals';
-import SettingsGroup from '@/components/dashboard/SettingsGroup';
-import { AGE_RANGE_OPTION, filterOptions, preference, religion, NEW_MEMBER_WINDOW_DAYS } from '@/constants';
+import { filterOptions, NEW_MEMBER_WINDOW_DAYS } from '@/constants';
+import { useNavigate } from 'react-router-dom';
+import { hidesOnlineStatus, isRecentlyOnline } from '@/utils/presence';
+import { EXPLORE_FILTERS } from '@/utils/exploreFilters';
 import useSyncUserLikes from '@/hooks/useSyncUserLikes';
-import { getAdvancedSearchPreferences, updateAdvancedSearchPreferences } from '@/hooks/useUser';
 import { useAuthStore } from '@/store/UserId';
 import { Like } from '@/types/likingAndMatching';
-import { AdvancedSearchPreferences, User } from '@/types/user';
+import { User } from '@/types/user';
 import { calculateAge } from '@/utils/age';
-import { Oval } from 'react-loader-spinner';
 import toast from 'react-hot-toast';
 import ActionButton from '@/components/ui/ActionButton';
 import { pressable } from '@/utils/pressable';
@@ -27,16 +26,9 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import useProfileFetcher from "@/hooks/useProfileFetcher.tsx";
 import SelectedProfileView from "@/components/dashboard/SelectedProfileView";
 import {useNavigationStore} from "@/store/NavigationStore.tsx";
-import ConfirmModal from '@/components/ui/ConfirmModal';
-import AgeFilterSettings from '@/components/dashboard/AgeFilterSettings';
 import { ExploreSearchBar, ExploreSearchResults } from '@/components/dashboard/ExploreSearch';
+import AdvancedSearchSettings from '@/components/dashboard/AdvancedSearchSettings';
 import useUserSearch from '@/hooks/useUserSearch';
-
-interface SettingsDataItem {
-    label: string;
-    value: string;
-    onClick: () => void;
-}
 
 const Explore = () => {
 
@@ -50,18 +42,14 @@ const Explore = () => {
         exploreDataLoading,
         exploreError,
         exploreEmptyReason,
-        advancedSearchPreferences,
-        setAdvancedSearchPreferences
     } = useDashboardStore()
     const { fetchBlockedUsers, fetchProfilesBasedOnOption, refreshProfiles, loadMoreProfiles, hasMoreProfiles, loadingMoreProfiles } = useProfileFetcher()
 
-    const { auth, user } = useAuthStore();
+    const { user } = useAuthStore();
     const { setLikes } = useLikesAndMatchesStore()
     const { userLikes } = useSyncUserLikes(user!.uid!);
 
     const loadingData = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-    const [resetLoading, setResetLoading] = useState(false)
-    const [confirmReset, setConfirmReset] = useState(false)
 
     const [advancedSearchShowing, setAdvancedSearchShowing] = useState(false)
     // Global name search. Kept here (Explore stays mounted while a profile is
@@ -69,9 +57,12 @@ const Explore = () => {
     const [searchTerm, setSearchTerm] = useState('')
     const userSearch = useUserSearch(searchTerm)
     const searching = searchTerm.trim().length > 0
-    const [advancedSearchModalShowing, setAdvancedSearchModalShowing] = useState('hidden')
-    const hideModal = () => setAdvancedSearchModalShowing('hidden')
     const { setActivePage: setPage } = useNavigationStore()
+    const navigate = useNavigate()
+    // Opens one of the profile pages (edit profile, interests) from an empty state.
+    const openProfilePage = (page: Parameters<typeof setPage>[0]) => { setPage(page); navigate('/dashboard/user-profile') }
+    const sharedInterestsBadge = (p: User) => selectedOption === EXPLORE_FILTERS.similar && p.explore_shared_interests ? `${p.explore_shared_interests} shared interest${p.explore_shared_interests === 1 ? '' : 's'}` : undefined
+    const isOnlineNow = (p: User) => !hidesOnlineStatus(p) && isRecentlyOnline(p.status)
 
     useEffect(() => {
         setPage('user-profile')
@@ -100,7 +91,6 @@ const Explore = () => {
     useEffect(() => {
         fetchLikes().catch((err) => console.error("An error occurred while trying to fetch Likes: ", err))
         fetchProfilesBasedOnOption().catch((err) => console.error("An error occurred while trying to fetch profiles: ", err))
-        fetchSearchPreferences().catch(e => console.log(e))
         // Refetch only when the filter or blocked list changes. These fetchers
         // are rebuilt every render, so listing them would refetch every render.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,55 +103,14 @@ const Explore = () => {
         return timestampDate >= Timestamp.fromDate(cutoff);
     };
 
-    const fetchSearchPreferences = async () => {
-        const data = await getAdvancedSearchPreferences(user?.uid as string) as AdvancedSearchPreferences;
-        setAdvancedSearchPreferences(data)
-    }
 
-    const refetchSearchPreferences = async () => {
-        await fetchSearchPreferences()
-    }
+    // The fetcher already limits profiles to the Explore base pool
+    // (utils/explorePool.ts). This used to filter again, more strictly: a
+    // profile missing is_banned or public_search was hidden here but shown
+    // on mobile.
+    const noSearchResults = (profiles: User[]): number => profiles.length;
 
-    const updateSearchPreferences = async (s: AdvancedSearchPreferences) => {
-        await updateAdvancedSearchPreferences(user?.uid as string, () => {
-            hideModal();
-            refetchSearchPreferences()
-        }, s)
-    }
-
-    const resetAdvancedSearch = async () => {
-        console.log('This is being called');
-        try {
-            setResetLoading(true);
-            // Age isn't reset here: it's the Preferences age filter, shown on
-            // this page too, not an Advanced Search setting of its own.
-            await updateAdvancedSearchPreferences(auth?.uid as string, () => refetchSearchPreferences() ,
-                {
-                    gender: '',
-                    country: '',
-                    relationship_preference: null,
-                    religion: null,
-                }
-            ).then(() => setResetLoading(false))
-        } catch (e) {
-            console.error('Error refreshing document:', e);
-        }
-    };
-
-    const settingsData: SettingsDataItem[] = [
-        { label: 'Gender', value: advancedSearchPreferences.gender || 'Choose', onClick: () => setAdvancedSearchModalShowing('gender') },
-        { label: 'Country of Residence', value: advancedSearchPreferences.country || 'Choose', onClick: () => setAdvancedSearchModalShowing('country') },
-        { label: 'Relationship Preference', value: advancedSearchPreferences.relationship_preference !== null ? preference[advancedSearchPreferences.relationship_preference as number] : 'Choose', onClick: () => setAdvancedSearchModalShowing('relationship_preference') },
-        { label: 'Religion', value: advancedSearchPreferences.religion !== null ? religion[advancedSearchPreferences.religion as number] : 'Choose', onClick: () => setAdvancedSearchModalShowing('religion') }
-    ];
-
-    const noSearchResults = (profiles: User[]): number => {
-        return profiles.filter(user => user.is_approved === true && user?.user_settings?.public_search === true && user.is_banned === false).length;
-    };
-
-    const noSearchResult = (profiles: User[]): User[] => {
-        return profiles.filter(user => user.is_approved === true && user?.user_settings?.public_search === true && user.is_banned === false);
-    };
+    const noSearchResult = (profiles: User[]): User[] => profiles;
 
     // useEffect(() => {
     //     setSelectedProfile(null)
@@ -169,15 +118,6 @@ const Explore = () => {
     // }, [])
 
     return <>
-        <ConfirmModal
-            show={confirmReset}
-            tone="primary"
-            title="Reset your search filters?"
-            message="Gender, country, relationship preference and religion go back to their defaults. Your age filter is shared with Preferences and stays as it is."
-            confirmLabel="Reset filters"
-            onCancel={() => setConfirmReset(false)}
-            onConfirm={() => { setConfirmReset(false); resetAdvancedSearch() }}
-        />
         {!selectedProfile &&
             <>
                 {
@@ -200,18 +140,9 @@ const Explore = () => {
                             <div className='filter'>
                                 <div className='filter__left'>
                                     {filterOptions.map(item => <div key={item} {...pressable(() => setSelectedOption(item))} aria-pressed={selectedOption == item} className={`filter__item ${selectedOption == item && 'filter__item--active'}`}>{item}</div>)}
-                                    <div {...pressable(() => setSelectedOption('Advanced Search'))} aria-pressed={selectedOption == 'Advanced Search'} className={`filter__item advanced-search-btn2 ${selectedOption == 'Advanced Search' && 'filter__item--active'}`}>
+                                    <div {...pressable(() => { setSelectedOption('Advanced Search'); setAdvancedSearchShowing(true) })} aria-pressed={selectedOption == 'Advanced Search'} className={`filter__item advanced-search-btn2 ${selectedOption == 'Advanced Search' && 'filter__item--active'}`}>
                                         <CustomIcon />
                                         Advanced Search
-                                    </div>
-                                </div>
-                                <div data-cy="advanced-search-btn-mobile">
-                                    <div className='filter__right advanced-search-btn'>
-                                        <button onClick={() => setAdvancedSearchShowing(true)}
-                                                aria-label="Open advanced search"
-                                                className='filter__saved-search'>
-                                            <img src="/assets/icons/saved-search.svg" alt={``}/>
-                                        </button>
                                     </div>
                                 </div>
                                 <div className='explore-grid-gradient-top'></div>
@@ -233,26 +164,38 @@ const Explore = () => {
                                             key="explore-no-interests"
                                             title="Add some interests to use this filter"
                                             subtitle="You haven't added any interests to your profile yet, so we can't find people who share them."
+                                            actionLabel="Add interests"
+                                            onAction={() => openProfilePage('user-interests')}
                                         />
                                     }
 
-                                    {!exploreDataLoading && !exploreError && exploreEmptyReason === 'no-age-range' &&
+                                    {!exploreDataLoading && !exploreError && exploreEmptyReason === 'no-preference' &&
                                         <DiscoveryStateMessage
-                                            key="explore-no-age-range"
-                                            title="Choose an age range first"
-                                            subtitle="Set an age range to see people in it. You can switch the age filter back off afterwards and this filter will keep your range."
-                                            actionLabel="Set age range"
-                                            onAction={() => setAdvancedSearchShowing(true)}
+                                            key="explore-no-preference"
+                                            title="Choose what you're looking for"
+                                            subtitle="Set your relationship preference to see people who want the same as you."
+                                            actionLabel="Set relationship preference"
+                                            onAction={() => openProfilePage('edit-profile')}
+                                        />
+                                    }
+
+                                    {!exploreDataLoading && !exploreError && exploreEmptyReason === 'no-residence' &&
+                                        <DiscoveryStateMessage
+                                            key="explore-no-residence"
+                                            title="Tell us where you live"
+                                            subtitle="Add the country you live in to see people who live in other countries."
+                                            actionLabel="Add where you live"
+                                            onAction={() => openProfilePage('edit-profile')}
                                         />
                                     }
 
                                     {noSearchResults(profiles) === 0 && !exploreDataLoading && !exploreError && !exploreEmptyReason &&
                                         <DiscoveryStateMessage
                                             key="no-search-result"
-                                            title="No profiles match right now"
-                                            subtitle={selectedOption === 'Advanced Search' ? "Try widening your age range or relationship preference." : selectedOption === AGE_RANGE_OPTION ? "Try widening your age range." : "Try a different filter, or check back soon as new people join every day."}
-                                            actionLabel={selectedOption === 'Advanced Search' ? "Adjust search" : selectedOption === AGE_RANGE_OPTION ? "Adjust age range" : selectedOption !== filterOptions[0] ? `Show ${filterOptions[0]}` : undefined}
-                                            onAction={() => selectedOption === 'Advanced Search' || selectedOption === AGE_RANGE_OPTION ? setAdvancedSearchShowing(true) : setSelectedOption(filterOptions[0])}
+                                            title={selectedOption === EXPLORE_FILTERS.online ? "Nobody you'd match with is online right now" : "No profiles match right now"}
+                                            subtitle={selectedOption === EXPLORE_FILTERS.advanced ? "Try changing some of your search options." : selectedOption === EXPLORE_FILTERS.online ? "Check back later, or see everyone in Discover." : "Try a different filter, or check back soon as new people join every day."}
+                                            actionLabel={selectedOption === EXPLORE_FILTERS.advanced ? "Adjust search" : selectedOption !== filterOptions[0] ? `Show ${filterOptions[0]}` : undefined}
+                                            onAction={() => selectedOption === EXPLORE_FILTERS.advanced ? setAdvancedSearchShowing(true) : setSelectedOption(filterOptions[0])}
                                         />
                                     }
 
@@ -312,6 +255,8 @@ const Explore = () => {
                                                                 }}
                                                                 isVerified={profile!.is_approved as boolean}
                                                                 hasBeenLiked={hasUserBeenLiked(profile.uid!)}
+                                                                isOnline={isOnlineNow(profile)}
+                                                                badge={sharedInterestsBadge(profile)}
                                                                 key={profile.uid}
                                                             />
                                                         ))}
@@ -338,6 +283,8 @@ const Explore = () => {
                                                             onProfileClick={() => setSelectedProfile(profile?.uid as string)}
                                                             isVerified={profile!.is_approved as boolean}
                                                             hasBeenLiked={hasUserBeenLiked(profile.uid!)}
+                                                            isOnline={isOnlineNow(profile)}
+                                                            badge={sharedInterestsBadge(profile)}
                                                         />
                                                     ))}
                                                 </div>
@@ -371,53 +318,18 @@ const Explore = () => {
                     </DashboardPageContainer>
                 }
 
-                {advancedSearchShowing && <DashboardPageContainer className={`explore-page ${advancedSearchShowing && 'h-screen lg:h-auto'}`} span={1}>
-                    <div className="settings-page__container">
-                        <div className="settings-page__title">
-                            <button onClick={() => {
-                                setAdvancedSearchShowing(false);
-                                // Both use the age filter set on this page.
-                                if (selectedOption == 'Advanced Search' || selectedOption == AGE_RANGE_OPTION) {
-                                    fetchProfilesBasedOnOption().catch((err) => console.error("An error occurred while trying to fetch profiles: ", err))
-                                }
-                            }} className="settings-page__title__left">
-                                <img src="/assets/icons/back-arrow-black.svg" className="settings-page__title__icon" alt={``} />
-                                <p>Advanced Search Preferences</p>
-                            </button>
-                            <button onClick={() => setConfirmReset(true)} className='self-center text-[#485FE6]'>{!resetLoading ? 'Reset' : <Oval color="#485FE6" secondaryColor="#485FE6" width={20} height={20} />}</button>
-
-                            {<GenderSettingsModal
-                                showing={advancedSearchModalShowing === 'gender'}
-                                hideModal={hideModal}
-                                userGender={advancedSearchPreferences?.gender as string}
-                                handleSave={async (gender) => await updateSearchPreferences({ gender })} />}
-
-                            <CountrySettingsModal
-                                showing={advancedSearchModalShowing === 'country'}
-                                hideModal={hideModal}
-                                preferredCountry={advancedSearchPreferences?.country as string}
-                                handleSave={async (country) => await updateSearchPreferences({ country })} />
-
-                            <RelationshipPreferenceSettingsModal
-                                userPreference={advancedSearchPreferences.relationship_preference as number}
-                                hideModal={hideModal} showing={advancedSearchModalShowing === 'relationship_preference'}
-                                handleSave={async (relationship_preference) => await updateSearchPreferences({ relationship_preference })} />
-
-                            <ReligionSettingsModal
-                                userReligion={advancedSearchPreferences.religion as number}
-                                showing={advancedSearchModalShowing == 'religion'}
-                                hideModal={hideModal}
-                                handleSave={async religion => await updateSearchPreferences({ religion })} />
-
-                        </div>
-                        {/* The Preferences age filter, so age is one setting in both places. */}
-                        <div className="bg-[#F6F6F6] py-2 mb-3">
-                            <AgeFilterSettings place="advanced-search" />
-                        </div>
-                        <SettingsGroup data={settingsData
-                            .filter(item => !(user?.meet !== 2 && item.label === 'Gender'))
-                            .map(item => [item.label, item.value, item.onClick])} />
-                    </div>
+                {advancedSearchShowing && <DashboardPageContainer className='explore-page h-screen lg:h-auto' span={1}>
+                    <AdvancedSearchSettings
+                        uid={user?.uid as string}
+                        onClose={() => {
+                            setAdvancedSearchShowing(false);
+                            if (selectedOption === 'Advanced Search') {
+                                fetchProfilesBasedOnOption().catch((err) => console.error("An error occurred while trying to fetch profiles: ", err))
+                            } else {
+                                setSelectedOption('Advanced Search')
+                            }
+                        }}
+                    />
                 </DashboardPageContainer>
                 }
             </>

@@ -7,7 +7,6 @@ import React, { useEffect, useState } from 'react';
 import ReactFlagsSelect from "react-flags-select";
 import { Controller, useForm } from 'react-hook-form';
 import PhoneInput, { isPossiblePhoneNumber } from 'react-phone-number-input';
-import { default as Locale, default as en } from 'react-phone-number-input/locale/en';
 import 'react-phone-number-input/style.css';
 import { useNavigate } from 'react-router-dom';
 import { ZodType, z } from 'zod';
@@ -36,19 +35,19 @@ const AccountNamesFormSchema: ZodType<{ first_name: string; last_name: string }>
         first_name: z.string().min(1, { message: "First Name is required" }),
         last_name: z.string().min(1, { message: "Last Name is required" }),
     })
-const AccountCountriesFormSchema: ZodType<{ phone_number: string; country_of_origin: string }> = z
+const AccountCountriesFormSchema: ZodType<{ phone_number: string; country_of_residence: string }> = z
     .object({
         phone_number: z.string().min(4, { message: "Phone Number is required" }),
-        country_of_origin: z.string().min(1, { message: "Country Of Origin is required" }),
+        country_of_residence: z.string().min(1, { message: "Choose the country you live in" }),
     })
     .refine((data) => isPossiblePhoneNumber(data.phone_number), {
         message: "Please Enter a Valid Phone Number",
         path: ["phone_number"], // path of error
     })
-const AccountCountriesFormSchemaForPhoneNumberAuthentication: ZodType<{ email: string; country_of_origin: string }> = z
+const AccountCountriesFormSchemaForPhoneNumberAuthentication: ZodType<{ email: string; country_of_residence: string }> = z
     .object({
         email: z.string().min(1, { message: "Email is required" }).email({ message: "Email is invalid" }),
-        country_of_origin: z.string().min(1, { message: "Country Of Origin is required" }),
+        country_of_residence: z.string().min(1, { message: "Choose the country you live in" }),
     })
 const AccountGenderFormSchema: ZodType<{ gender: string; }> = z
     .object({
@@ -86,7 +85,7 @@ const FillInAccountNames: React.FC<AccountSetupFormPage> = ({ advance, pageKey }
 
 const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, pageKey }) => {
     const phone_number = useAccountSetupFormStore(state => state.userData.phone_number)
-    const country_of_origin = useAccountSetupFormStore(state => state.userData.country_of_origin)
+    const country_of_residence = useAccountSetupFormStore(state => state.userData.country_of_residence)
     const setCountryAndPhoneData = useAccountSetupFormStore(state => state.setCountryAndPhoneData)
     const auth_provider = useAccountSetupFormStore(state => state.userData.auth_provider)
     const updateAccountSetupUserData = useAccountSetupFormStore(state => state.updateUserData)
@@ -100,14 +99,14 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
         resolver: zodResolver(auth_provider == 'phone' ? AccountCountriesFormSchemaForPhoneNumberAuthentication : AccountCountriesFormSchema),
         mode: 'onBlur',
         defaultValues: auth_provider == 'phone' ? {
-            email, country_of_origin
+            email, country_of_residence
         } : {
             phone_number,
-            country_of_origin
+            country_of_residence
         }
     });
 
-    const [selected, setSelected] = useState('country_of_origin');
+    const [selected, setSelected] = useState('');
     const [loading, setLoading] = useState(false)
     const [requestError, setRequestError] = useState('')
     const onFormSubmit = async (data: FormData) => {
@@ -119,7 +118,7 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                 if (result.docs.length > 0) {
                     setRequestError("Email Already Exists")
                 } else {
-                    updateAccountSetupUserData({ country_of_origin: data.country_of_origin, email: data.email })
+                    updateAccountSetupUserData({ country_of_residence: data.country_of_residence, email: data.email })
                     advance()
                 }
             }
@@ -130,7 +129,7 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                     setRequestError("Phone Number Exists")
                 } else {
                     setCountryAndPhoneData({
-                        country_of_origin: data.country_of_origin!,
+                        country_of_residence: data.country_of_residence!,
                         phone_number: data.phone_number!,
                     })
                     advance()
@@ -144,11 +143,8 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
         }
     }
     useEffect(() => {
-        const selectedCountryIndex = Object.values(en).findIndex(item => item == country_of_origin)
-        if (selectedCountryIndex !== -1) {
-            setSelected(Object.keys(en)[selectedCountryIndex])
-        }
-        console.log()
+        // Where you live is saved as its two-letter country code.
+        if (country_of_residence) setSelected(country_of_residence)
         // Mount-only: seeds the selected country from the stored value once;
         // later store changes come from this form and must not reset it.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -173,18 +169,18 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                         )}
                     />}
                     {auth_provider == 'phone' && <AuthInput register={register} error={errors.email} name='email' type='email' placeholder='Your Email' />}
-                    <Controller control={control} name={"country_of_origin"}
+                    <Controller control={control} name={"country_of_residence"}
                         render={({ field: { onChange } }) => (
                             <>
                                 <ReactFlagsSelect
-                                    selectButtonClassName={`${errors?.country_of_origin?.message && 'has-error'}`}
-                                    placeholder="Nationality"
+                                    selectButtonClassName={`${errors?.country_of_residence?.message && 'has-error'}`}
+                                    placeholder="Country you live in"
                                     className='countries-select w-[calc(100%-3rem)]'
                                     searchable
                                     selected={selected}
-                                    onSelect={(code) => { setSelected(code); onChange(en[code as keyof Locale]) }}
+                                    onSelect={(code) => { setSelected(code); onChange(code) }}
                                 />
-                                <div className='error-message-container'><motion.span animate={{ opacity: errors?.country_of_origin?.message ? 1 : 0, transition: { duration: 0.2 } }} className="error-message">{errors?.country_of_origin?.message as string}</motion.span></div>
+                                <div className='error-message-container'><motion.span animate={{ opacity: errors?.country_of_residence?.message ? 1 : 0, transition: { duration: 0.2 } }} className="error-message">{errors?.country_of_residence?.message as string}</motion.span></div>
                             </>
                         )}
                     />

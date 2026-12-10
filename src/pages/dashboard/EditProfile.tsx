@@ -1,6 +1,9 @@
+import { countryNameForCode } from "@/utils/residence";
+import { doc, setDoc, updateDoc } from "firebase/firestore";
+import { db } from "@/firebase";
 import { motion } from "framer-motion";
 import React, { useState } from "react";
-import { BioSettingsModal, DrinkingSettingsModal, EducationSettingsModal, EmailSettingsModal, FutureFamilyPlansSettingsModal, GenderSettingsModal, HeightSettingsModal, LoveLanguageSettingsModal, MaritalStatusSettingsModal, NameSettingsModal, PetsSettingsModal, PhoneNumberSettingsModal, RelationshipPreferenceSettingsModal, ReligionSettingsModal, SmokerStatusSettingsModal, WeightSettingsModal, WorkoutSettingsModal, ZodiacSignSettingsModal } from "../../components/dashboard/EditProfileModals";
+import { BioSettingsModal, DrinkingSettingsModal, EducationSettingsModal, EmailSettingsModal, FutureFamilyPlansSettingsModal, GenderSettingsModal, MeetSettingsModal, ResidenceSettingsModal, HeightSettingsModal, LoveLanguageSettingsModal, MaritalStatusSettingsModal, NameSettingsModal, PetsSettingsModal, PhoneNumberSettingsModal, RelationshipPreferenceSettingsModal, ReligionSettingsModal, SmokerStatusSettingsModal, WeightSettingsModal, WorkoutSettingsModal, ZodiacSignSettingsModal } from "../../components/dashboard/EditProfileModals";
 import SettingsGroup from "../../components/dashboard/SettingsGroup";
 import Photos from "@/components/dashboard/Photos";
 import {
@@ -36,7 +39,7 @@ interface EditProfileProps {
     setActiveSubPage?: (s: number) => void;
 }
 
-type SettingsModal = 'hidden' | 'name' | 'birthday' | 'gender' | 'email' | 'phone' | 'relationship-preference' | 'love-language' | 'zodiac' | 'future-family-plans' | 'smoker' | 'religion' | 'drinking' | 'workout' | 'pet' | 'marital-status' | 'height' | 'weight' | 'education' | 'bio'
+type SettingsModal = 'hidden' | 'name' | 'birthday' | 'gender' | 'meet' | 'residence' | 'email' | 'phone' | 'relationship-preference' | 'love-language' | 'zodiac' | 'future-family-plans' | 'smoker' | 'religion' | 'drinking' | 'workout' | 'pet' | 'marital-status' | 'height' | 'weight' | 'education' | 'bio'
 
 const EditProfile: React.FC<EditProfileProps> = ({ activePage, activeSubPage, closePage, onPreviewProfile, userData, refetchUserData, onInterests }) => {
     const [settingsModalShowing, setSettingsModalShowing] = useState<SettingsModal>('hidden')
@@ -50,8 +53,26 @@ const EditProfile: React.FC<EditProfileProps> = ({ activePage, activeSubPage, cl
             .catch(notifyError("Couldn't save your changes. Please try again."))
     }
 
+    // Saved on the profile, which Explore reads, and in Preferences
+    // (filters/{uid}), which the swipe deck reads, so both follow one setting.
+    const updateMeet = async (meet: number) => {
+        try {
+            const uid = auth?.uid as string
+            await Promise.all([
+                updateDoc(doc(db, "users", uid), { meet }),
+                setDoc(doc(db, "filters", uid), { meet }, { merge: true }),
+            ])
+            hideModal()
+            refetchUserData()
+        } catch (e) {
+            notifyError("Couldn't save who you want to meet. Please try again.")(e)
+        }
+    }
+
     return (
         <>
+            <ResidenceSettingsModal showing={settingsModalShowing === 'residence'} hideModal={hideModal} code={userData?.country_of_residence} handleSave={async (country_of_residence) => { await updateUser({ country_of_residence }) }} />
+            <MeetSettingsModal showing={settingsModalShowing === 'meet'} hideModal={hideModal} userMeet={userData?.meet} handleSave={updateMeet} />
             <NameSettingsModal showing={settingsModalShowing === 'name'} hideModal={hideModal} first_name={userData?.first_name as string} last_name={userData?.last_name as string} handleSave={(first_name, last_name) =>
             {updateUser({first_name, last_name})}} />
             <GenderSettingsModal showing={settingsModalShowing === 'gender'} hideModal={hideModal} userGender={userData?.gender as string} handleSave={gender => updateUser({gender})}/>
@@ -94,6 +115,8 @@ const EditProfile: React.FC<EditProfileProps> = ({ activePage, activeSubPage, cl
                             // @ts-expect-error legacy type mismatch
                         ['Birthday', userData?.date_of_birth ? getFormattedDateFromFirebaseDate(userData?.date_of_birth) : '', () => {  }],
                         ['Gender', userData?.gender as string, () => {}],
+                        ['Where you live', countryNameForCode(userData?.country_of_residence) ?? 'Choose', () => setSettingsModalShowing('residence')],
+                        ['I want to meet', ["Men", "Women", "Everyone"][userData?.meet as number] ?? 'Choose', () => setSettingsModalShowing('meet')],
                         ['Email', userData?.email as string,
                             () => { }],
                         ['Phone number', userData?.phone_number as string, () => {
