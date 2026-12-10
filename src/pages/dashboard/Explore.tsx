@@ -26,9 +26,7 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import useProfileFetcher from "@/hooks/useProfileFetcher.tsx";
 import SelectedProfileView from "@/components/dashboard/SelectedProfileView";
 import {useNavigationStore} from "@/store/NavigationStore.tsx";
-import { ExploreSearchBar, ExploreSearchResults } from '@/components/dashboard/ExploreSearch';
 import AdvancedSearchSettings from '@/components/dashboard/AdvancedSearchSettings';
-import useUserSearch from '@/hooks/useUserSearch';
 
 const Explore = () => {
 
@@ -52,11 +50,6 @@ const Explore = () => {
     const loadingData = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 
     const [advancedSearchShowing, setAdvancedSearchShowing] = useState(false)
-    // Global name search. Kept here (Explore stays mounted while a profile is
-    // open) so going back from a result returns to the same search.
-    const [searchTerm, setSearchTerm] = useState('')
-    const userSearch = useUserSearch(searchTerm)
-    const searching = searchTerm.trim().length > 0
     const { setActivePage: setPage } = useNavigationStore()
     const navigate = useNavigate()
     // Opens one of the profile pages (edit profile, interests) from an empty state.
@@ -123,20 +116,6 @@ const Explore = () => {
                 {
                     !advancedSearchShowing && <DashboardPageContainer className='explore-page h-screen lg:h-auto flex flex-col' span={2}>
                         <div className='explore flex-grow'>
-                            <ExploreSearchBar value={searchTerm} onChange={setSearchTerm} />
-                            {searching &&
-                                <div className='explore-grid-container'>
-                                    <ExploreSearchResults
-                                        term={searchTerm}
-                                        status={userSearch.status}
-                                        results={userSearch.results}
-                                        error={userSearch.error}
-                                        onOpenProfile={(uid) => setSelectedProfile(uid)}
-                                        hasBeenLiked={hasUserBeenLiked}
-                                    />
-                                </div>
-                            }
-                            {!searching && <>
                             <div className='filter'>
                                 <div className='filter__left'>
                                     {filterOptions.map(item => <div key={item} {...pressable(() => setSelectedOption(item))} aria-pressed={selectedOption == item} className={`filter__item ${selectedOption == item && 'filter__item--active'}`}>{item}</div>)}
@@ -313,7 +292,6 @@ const Explore = () => {
                                     </div>
                                 }
                             </div>
-                            </>}
                         </div>
                     </DashboardPageContainer>
                 }
