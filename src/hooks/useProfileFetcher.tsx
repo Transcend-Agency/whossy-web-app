@@ -1,32 +1,68 @@
 import {useCallback, useRef, useState} from "react";
 import {collection, doc, getDoc, getDocs, limit, orderBy, query, Query, QueryDocumentSnapshot, startAfter, Timestamp, where} from "firebase/firestore";
 import {db} from "@/firebase";
-import {User, UserFilters, UserProfile} from "@/types/user.ts";
+import {User} from "@/types/user.ts";
 import useDashboardStore from "@/store/useDashboardStore.tsx";
 import {useAuthStore} from "@/store/UserId.tsx";
 import {RECENCY_WINDOW_MS} from "@/utils/presence.ts";
-import {AGE_RANGE_OPTION, NEW_MEMBER_WINDOW_DAYS} from "@/constants";
-import {fetchSearchRadiusMiles, fetchUserFilters} from "@/utils/searchRadius.ts";
-import {activeAgeRange, birthDateBounds, myAgeRange} from "@/utils/ageFilter.ts";
+import {NEW_MEMBER_WINDOW_DAYS} from "@/constants";
+import {fetchUserFilters, searchRadiusMiles} from "@/utils/searchRadius.ts";
+import {activeAgeRange} from "@/utils/ageFilter.ts";
 import {milesToKm} from "@/utils/units.ts";
 import {fetchProfilesWithinRadius} from "@/utils/geoProfiles.ts";
-import { fetchHiddenUserIds } from "@/utils/blocking";
+import {fetchHiddenUserIds} from "@/utils/blocking";
+import {
+	AdvancedOptions,
+	EXPLORE_FILTERS as F,
+	ExploreContext,
+	ExploreFilterLabel,
+	emptyReasonFor,
+	matchesFilter,
+	readAdvancedOptions,
+	sharedInterestCount,
+	sortBySharedInterests,
+} from "@/utils/exploreFilters.ts";
 
-// C5 — Discover/Online/New members/Looking to date are simple where()-only
-// queries and paginate cleanly with a cursor. Similar interest, Advanced
-// Search, Outside my country and Popular in my area all re-sort or
-// client-filter the result set, which doesn't compose with a server cursor
-// without a lot more machinery — they get one generous page instead of true
-// "load more" for now (capped, not silently unbounded).
-const PROFILES_PAGE_SIZE = 24;
-const UNPAGINATED_BRANCH_LIMIT = 60;
-// Most pages of UNPAGINATED_BRANCH_LIMIT Advanced Search reads looking for matches.
-const ADVANCED_SEARCH_MAX_PAGES = 5;
+/**
+ * Explore's lists (spec: "Explore Filter Cleanup" in the Whossy vault).
+ *
+ * Profiles are read newest first in batches, using Firestore's automatic
+ * single-field index on created_at, and each filter's rules
+ * (utils/exploreFilters.ts) are checked in code. No filter needs a composite
+ * index, so no combination of options can fail with a missing-index error,
+ * and the mobile app reads and checks in the same way, giving the same people
+ * in the same order.
+ *
+ * Similar interest, Online and Popular in my area sort on something other
+ * than sign-up date, so they read their whole candidate list first and page
+ * through it here.
+ */
+const PAGE_SIZE = 24;
+const SCAN_BATCH = 150;
+// Most profiles read for one page of a newest-first list.
+const MAX_SCAN_PER_PAGE = 600;
+// Most profiles read for a list that has to be sorted as a whole.
+const MAX_FULL_SCAN = 3000;
+
+interface ListState {
+	filter: ExploreFilterLabel;
+	ctx: ExploreContext;
+	advanced: AdvancedOptions;
+	// Newest-first lists: where the next read starts, and whether there's more.
+	source: Query | null;
+	cursor: QueryDocumentSnapshot | null;
+	done: boolean;
+	// People found but not shown yet.
+	buffer: User[];
+}
 
 function useProfileFetcher() {
 	const { user } = useAuthStore()
-	const { profiles, blockedUsers, setBlockedUsers, setProfiles, selectedOption, setExploreDataLoading, setExploreError, setExploreEmptyReason, hasMoreProfiles, setHasMoreProfiles, advancedSearchPreferences} = useDashboardStore()
-	const cursorRef = useRef<QueryDocumentSnapshot | null>(null);
+	const { profiles, blockedUsers, setBlockedUsers, setProfiles, selectedOption, setExploreDataLoading, setExploreError, setExploreEmptyReason, hasMoreProfiles, setHasMoreProfiles} = useDashboardStore()
+	const listRef = useRef<ListState | null>(null);
+	// Each new list gets a number, so a slow read for an old list can't
+	// overwrite a newer one.
+	const requestRef = useRef(0);
 	const [loadingMoreProfiles, setLoadingMoreProfiles] = useState(false);
 
 	const fetchBlockedUsers = useCallback(async () => {
@@ -41,285 +77,150 @@ function useProfileFetcher() {
 		}
 	}, [user?.uid, setBlockedUsers]);
 
-	const filterBlockedAndCurrentUser = (userData: User[], blockedUsers: string[]) => {
-		return userData.filter(u => !blockedUsers.includes(u.uid as string) && u.uid !== user?.uid);
+	const loadContext = async (uid: string, hiddenIds: string[]) => {
+		const [userSnap, filters, advancedSnap] = await Promise.all([
+			getDoc(doc(db, "users", uid)),
+			fetchUserFilters(uid),
+			getDoc(doc(db, "advancedSearchPreferences", uid)).catch(() => null),
+		]);
+		const me = (userSnap.exists() ? userSnap.data() : {}) as User;
+		const ctx: ExploreContext = {
+			uid,
+			gender: me.gender ?? null,
+			meet: me.meet ?? null,
+			interests: me.interests ?? [],
+			preference: typeof me.preference === "number" ? me.preference : null,
+			countryOfResidence: me.country_of_residence?.trim() || null,
+			ageRange: activeAgeRange(filters),
+			hiddenIds,
+		};
+		const advanced = readAdvancedOptions(advancedSnap?.exists() ? advancedSnap.data() : null);
+		return { me, filters, ctx, advanced };
 	};
 
-	const fetchBlockedAndFilteredProfiles = async (queryParam: Query, options: { append?: boolean, paginated?: boolean } = {}) => {
-		const { append = false, paginated = false } = options;
-		if (append) {
-			setLoadingMoreProfiles(true);
-		} else {
+	const usersByNewest = () => query(collection(db, "users"), orderBy("created_at", "desc"));
+
+	/** Reads `source` from `cursor` until `wanted` people match, or it runs out. */
+	const scan = async (state: ListState, wanted: number, maxRead: number) => {
+		let read = 0;
+		while (!state.done && state.buffer.length < wanted && read < maxRead) {
+			const page = state.cursor
+				? query(state.source!, startAfter(state.cursor), limit(SCAN_BATCH))
+				: query(state.source!, limit(SCAN_BATCH));
+			const snap = await getDocs(page);
+			read += snap.docs.length;
+			for (const d of snap.docs) {
+				const u = d.data() as User;
+				if (matchesFilter(state.filter, state.ctx, u, state.advanced)) state.buffer.push(u);
+			}
+			state.cursor = snap.docs[snap.docs.length - 1] ?? state.cursor;
+			if (snap.docs.length < SCAN_BATCH) state.done = true;
+		}
+	};
+
+	/** Lists sorted by something other than sign-up date: read them whole. */
+	const readWholeList = async (state: ListState, me: User, filters: Awaited<ReturnType<typeof fetchUserFilters>>) => {
+		const keep = (people: User[]) => people.filter(u => matchesFilter(state.filter, state.ctx, u, state.advanced));
+		if (state.filter === F.online) {
+			// Seen in the last few minutes, most recent first. People who
+			// hide their online status have no lastSeen (functions/src/presence.ts).
+			const snap = await getDocs(query(collection(db, "users"),
+				where("status.lastSeen", ">=", Date.now() - RECENCY_WINDOW_MS),
+				orderBy("status.lastSeen", "desc"), limit(MAX_FULL_SCAN)));
+			return keep(snap.docs.map(d => d.data() as User));
+		}
+		if (state.filter === F.popular) {
+			if (typeof me.latitude !== "number" || typeof me.longitude !== "number") return [];
+			const radiusKm = milesToKm(searchRadiusMiles(filters, me.distance));
+			const results = await fetchProfilesWithinRadius(collection(db, "users"), [me.latitude, me.longitude], radiusKm);
+			return results
+				.filter(r => matchesFilter(state.filter, state.ctx, r.profile, state.advanced))
+				.sort((a, b) => (b.profile.popularity_score_30d ?? 0) - (a.profile.popularity_score_30d ?? 0) || a.distanceKm - b.distanceKm)
+				.map(r => r.profile);
+		}
+		// Similar interest: everyone who shares one, most shared first.
+		await scan(state, Number.MAX_SAFE_INTEGER, MAX_FULL_SCAN);
+		const sorted = sortBySharedInterests(state.ctx, state.buffer);
+		return sorted.map(u => ({ ...u, explore_shared_interests: sharedInterestCount(state.ctx.interests, u.interests) }));
+	};
+
+	const fetchProfilesBasedOnOption = async (append = false) => {
+		if (!user?.uid) return;
+		const request = append ? requestRef.current : ++requestRef.current;
+		if (append) setLoadingMoreProfiles(true);
+		else {
 			setExploreDataLoading(true);
-			cursorRef.current = null;
 			setHasMoreProfiles(false);
 		}
 		setExploreError(null);
-		setExploreEmptyReason(null);
+		if (!append) setExploreEmptyReason(null);
 		try {
-			let data: UserProfile[]
-			let nextCursor: QueryDocumentSnapshot | null = null;
-			if (!user?.uid) return [];
-			const userRef = doc(db, "users", user.uid);
-			const userDoc = await getDoc(userRef);
-			const userInfo = userDoc.exists() ? userDoc.data() : {};
-			const userInterest: string[] = userInfo.interests || []
-			const interestsFilter: boolean = userInterest.length > 0;
-
-			if (selectedOption === "Similar interest") {
-				if (!interestsFilter) {
-					// Falling through to an unfiltered query here used to silently
-					// show everyone under a filter labeled "Similar interest" — tell
-					// the viewer why instead.
-					setExploreEmptyReason("no-interests");
-					data = [];
+			let state = listRef.current;
+			if (!append || !state) {
+				const filter = (Object.values(F) as string[]).includes(selectedOption) ? selectedOption as ExploreFilterLabel : F.discover;
+				const { me, filters, ctx, advanced } = await loadContext(user.uid, blockedUsers);
+				state = { filter, ctx, advanced, source: null, cursor: null, done: false, buffer: [] };
+				const reason = emptyReasonFor(filter, ctx);
+				if (reason) {
+					state.done = true;
+					if (request === requestRef.current) {
+						listRef.current = state;
+						setExploreEmptyReason(reason);
+						setProfiles([]);
+					}
+					return;
+				}
+				if (filter === F.online || filter === F.popular || filter === F.similar) {
+					state.source = usersByNewest();
+					state.buffer = await readWholeList(state, me, filters);
+					state.done = true;
+				} else if (filter === F.newMembers) {
+					const cutoff = new Date();
+					cutoff.setDate(cutoff.getDate() - NEW_MEMBER_WINDOW_DAYS);
+					state.source = query(collection(db, "users"), where("created_at", ">=", Timestamp.fromDate(cutoff)), orderBy("created_at", "desc"));
 				} else {
-					const querySnapshot = await getDocs(query(getUsers(user), where("interests", "array-contains-any", userInterest), limit(UNPAGINATED_BRANCH_LIMIT)))
-					const matched = querySnapshot.docs.map(doc => doc.data() as UserFilters)
-
-					data = matched.sort((a, b) => {
-						const interestsA = a.interests || [];
-						const interestsB = b.interests || [];
-						const sharedA = userInterest.filter((interest) => interestsA.includes(interest)).length;
-						const sharedB = userInterest.filter((interest) => interestsB.includes(interest)).length;
-						return sharedB - sharedA;
-					});
-				}
-			} else if (selectedOption === "Advanced Search") {
-				// Age is the Preferences age filter (one setting in both places),
-				// applied in the query when it's on. The other options here
-				// (gender/country/preference/religion) would each need their own
-				// composite index in combination, so they're checked client-side
-				// over pages of results, reading on until there are enough
-				// matches or nobody left. It used to stop after the first 60
-				// profiles, so a narrow search could come back almost empty.
-				const ageRange = activeAgeRange(await fetchUserFilters(user.uid));
-				let searchQuery = query(getUsers(user), orderBy("created_at"));
-				if (ageRange) {
-					const { bornOnOrBefore, bornAfter } = birthDateBounds(ageRange);
-					searchQuery = query(
-						getUsers(user),
-						where("date_of_birth", "<=", Timestamp.fromDate(bornOnOrBefore)),
-						where("date_of_birth", ">", Timestamp.fromDate(bornAfter)),
-						orderBy("date_of_birth")
-					);
-				}
-
-				const matches = (u: User) => {
-					if (advancedSearchPreferences.gender && u.gender !== advancedSearchPreferences.gender) return false;
-
-					// The user document records this as `country_of_origin` — the
-					// filter preference's field is just named `country`.
-					if (advancedSearchPreferences.country && u.country_of_origin !== advancedSearchPreferences.country) return false;
-
-					// `relationship_preference`/`religion` are enum indices where 0
-					// is a real, meaningful first option — a truthiness check
-					// silently dropped the filter whenever someone chose it. Check
-					// for "unset" explicitly instead.
-					if (advancedSearchPreferences.relationship_preference != null && u.preference !== advancedSearchPreferences.relationship_preference) return false;
-
-					if (advancedSearchPreferences.religion != null && u.religion !== advancedSearchPreferences.religion) return false;
-
-					return true;
-				};
-
-				const found: User[] = [];
-				let cursor: QueryDocumentSnapshot | null = null;
-				for (let page = 0; page < ADVANCED_SEARCH_MAX_PAGES && found.length < UNPAGINATED_BRANCH_LIMIT; page++) {
-					const pageQuery: Query = cursor
-						? query(searchQuery, startAfter(cursor), limit(UNPAGINATED_BRANCH_LIMIT))
-						: query(searchQuery, limit(UNPAGINATED_BRANCH_LIMIT));
-					const snapshot = await getDocs(pageQuery);
-					found.push(...snapshot.docs.map((d) => d.data() as User).filter(matches));
-					if (snapshot.docs.length < UNPAGINATED_BRANCH_LIMIT) break;
-					cursor = snapshot.docs[snapshot.docs.length - 1];
-				}
-				data = found;
-			} else if (selectedOption === AGE_RANGE_OPTION) {
-				// The viewer's age range, even while the age filter itself is off
-				// (the last range they chose). Without one there's nothing to
-				// show, and the empty state says how to set it.
-				const range = myAgeRange(await fetchUserFilters(user.uid));
-				if (!range) {
-					setExploreEmptyReason("no-age-range");
-					data = [];
-				} else {
-					const { bornOnOrBefore, bornAfter } = birthDateBounds(range);
-					const rangeQuery = query(
-						getUsers(user),
-						where("date_of_birth", "<=", Timestamp.fromDate(bornOnOrBefore)),
-						where("date_of_birth", ">", Timestamp.fromDate(bornAfter)),
-						orderBy("date_of_birth")
-					);
-					const pageQuery = append && cursorRef.current
-						? query(rangeQuery, startAfter(cursorRef.current), limit(PROFILES_PAGE_SIZE))
-						: query(rangeQuery, limit(PROFILES_PAGE_SIZE));
-					const querySnapshot = await getDocs(pageQuery);
-					data = querySnapshot.docs.map(doc => doc.data() as User);
-					nextCursor = querySnapshot.docs[querySnapshot.docs.length - 1] ?? null;
-					setHasMoreProfiles(querySnapshot.docs.length === PROFILES_PAGE_SIZE);
-				}
-			} else if (selectedOption === "Outside my country") {
-				const querySnapshot = await getDocs(query(queryParam, limit(UNPAGINATED_BRANCH_LIMIT)));
-				const userData = querySnapshot.docs.map(doc => doc.data() as User);
-				// Firestore's `!=` excludes documents where the field is missing
-				// entirely, so a profile with no country recorded used to vanish
-				// from this filter instead of counting as "outside". Filtering
-				// client-side treats "missing" the same as "different".
-				data = userData.filter(u => u.country_of_origin !== user?.country_of_origin);
-			} else if (selectedOption === "Popular in my area") {
-				// A real area bound (the viewer's saved search radius) and a real
-				// popularity signal (functions/src/popularity.ts's rolling 30-day
-				// like count) — this used to just re-run the "same country" query
-				// under a different label.
-				if (typeof user?.latitude !== "number" || typeof user?.longitude !== "number") {
-					data = [];
-				} else {
-					// The Preferences radius (filters/{uid}). user.distance is only
-					// the onboarding value and isn't updated when Preferences changes.
-					const radiusKm = milesToKm(await fetchSearchRadiusMiles(user.uid as string, user.distance));
-					const results = await fetchProfilesWithinRadius(getUsers(user), [user.latitude, user.longitude], radiusKm);
-					data = results
-						.sort((a, b) => (b.profile.popularity_score_30d ?? 0) - (a.profile.popularity_score_30d ?? 0) || a.distanceKm - b.distanceKm)
-						.map(r => r.profile);
-				}
-			} else {
-				// Discover / Online / New members / Looking to date — plain
-				// where()-only queries, paginate cleanly with a cursor.
-				let pagedQuery = paginated ? query(queryParam, limit(PROFILES_PAGE_SIZE)) : queryParam;
-				if (paginated && append && cursorRef.current) {
-					pagedQuery = query(queryParam, startAfter(cursorRef.current), limit(PROFILES_PAGE_SIZE));
-				}
-				const querySnapshot = await getDocs(pagedQuery);
-				data = querySnapshot.docs.map(doc => doc.data() as User);
-				if (paginated) {
-					nextCursor = querySnapshot.docs[querySnapshot.docs.length - 1] ?? null;
-					setHasMoreProfiles(querySnapshot.docs.length === PROFILES_PAGE_SIZE);
+					state.source = usersByNewest();
 				}
 			}
 
-			cursorRef.current = nextCursor;
-			const filtered = filterBlockedAndCurrentUser(data as User[], blockedUsers);
-			setProfiles(append ? [...profiles, ...filtered] : filtered);
+			await scan(state, PAGE_SIZE, MAX_SCAN_PER_PAGE);
+			const page = state.buffer.splice(0, PAGE_SIZE);
+			if (request !== requestRef.current) return;
+			listRef.current = state;
+			setProfiles(append ? [...profiles, ...page] : page);
+			setHasMoreProfiles(state.buffer.length > 0 || !state.done);
 		} catch (error) {
 			console.error("Error fetching profiles:", error);
+			if (request !== requestRef.current) return;
 			setExploreError(error instanceof Error ? error.message : "Something went wrong loading profiles.");
 			if (!append) setProfiles([]);
 		} finally {
-			setExploreDataLoading(false);
-			setLoadingMoreProfiles(false);
+			if (request === requestRef.current) {
+				setExploreDataLoading(false);
+				setLoadingMoreProfiles(false);
+			}
 		}
 	};
 
 	const refreshProfiles = useCallback(async () => {
 		try {
-			const blockedIds = await fetchBlockedUsers().then(async () => {
-				console.log("Blocked users refreshed successfully", blockedIds)
-				await fetchProfilesBasedOnOption().catch((err) => console.error("Refreshed UnSuccessful", err))
-			})
+			await fetchBlockedUsers();
+			await fetchProfilesBasedOnOption();
 		} catch (error) {
 			console.error("Error refreshing profiles:", error);
 		}
 		// fetchProfilesBasedOnOption is rebuilt every render; listing it would
-		// give refreshProfiles a new identity each render. Kept as is so its
-		// identity (and the fetch it calls) only changes with fetchBlockedUsers.
+		// give refreshProfiles a new identity each render.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [fetchBlockedUsers]);
-
-	const getUsers = (user?: User) => {
-		const usersCollection = collection(db, "users");
-		const q_base = query(usersCollection,
-			where("has_completed_onboarding", "==", true));
-		let q;
-		if (user) {
-			const userGender = user.gender;
-			if (user.meet === 2) {
-				q = query(q_base,
-					where("meet", "in", [2, userGender === "Male" ? 0 : 1])
-				);
-			} else if (user.meet === 0 || user.meet === 1) {
-				const targetGender = user.meet === 0 ? "Male" : "Female";
-				q = query(q_base,
-					where("gender", "==", targetGender),
-					// where("meet","in", [2, user.meet === 0 ? 1 : 0])
-				);
-			} else {
-				throw new Error("Invalid meet value provided.");
-			}
-		} else {
-			q = q_base;
-		}
-		return q;
-	};
-
-	// Branches that paginate need an orderBy matching whichever field (if any)
-	// carries the range filter — Firestore requires the first orderBy to be
-	// the inequality's own field.
-	const fetchProfilesBasedOnOption = async (append = false) => {
-		let fetchQuery;
-		let paginated = false;
-		const q = getUsers(user);
-		switch (selectedOption) {
-			case "Discover":
-				fetchQuery = query(q, orderBy("created_at"));
-				paginated = true;
-				break;
-			case "Similar interest":
-				// Handled entirely inside fetchBlockedAndFilteredProfiles (needs
-				// the viewer's own interests, fetched there).
-				fetchQuery = query(q);
-				break;
-			case "Online":
-				fetchQuery = query(q, where("status.lastSeen", ">=", Date.now() - RECENCY_WINDOW_MS), orderBy("status.lastSeen"));
-				paginated = true;
-				break;
-			case "Popular in my area":
-				// Handled entirely inside fetchBlockedAndFilteredProfiles — a real
-				// geo-bounded query sorted by popularity, not expressible as a
-				// single where() clause here.
-				fetchQuery = query(q);
-				break;
-			case "New members": {
-				const cutoff = new Date();
-				cutoff.setDate(cutoff.getDate() - NEW_MEMBER_WINDOW_DAYS);
-				fetchQuery = query(q, where("created_at", ">=", Timestamp.fromDate(cutoff)), orderBy("created_at"));
-				paginated = true;
-				break;
-			}
-			case "Looking to date":
-				fetchQuery = query(q, where("preference", "==", 0), orderBy("created_at"));
-				paginated = true;
-				break;
-			case "Outside my country":
-				// Handled entirely inside fetchBlockedAndFilteredProfiles — a
-				// server-side `!=` silently drops profiles with no country
-				// recorded, so exclusion happens client-side instead.
-				fetchQuery = query(q);
-				break;
-			case "Advanced Search":
-				fetchQuery = query(q)
-				break;
-			case AGE_RANGE_OPTION:
-				// Handled inside fetchBlockedAndFilteredProfiles: it needs the
-				// viewer's saved age range, read there.
-				fetchQuery = query(q);
-				paginated = true;
-				break;
-			default:
-				console.log("Option not recognized");
-				return;
-		}
-		await fetchBlockedAndFilteredProfiles(fetchQuery, { append, paginated });
-	};
 
 	const loadMoreProfiles = useCallback(async () => {
 		if (!hasMoreProfiles || loadingMoreProfiles) return;
 		await fetchProfilesBasedOnOption(true);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [hasMoreProfiles, loadingMoreProfiles, selectedOption]);
+	}, [hasMoreProfiles, loadingMoreProfiles, selectedOption, profiles]);
 
-
-	return { refreshProfiles, fetchBlockedUsers, fetchProfilesBasedOnOption, fetchBlockedAndFilteredProfiles, loadMoreProfiles, hasMoreProfiles, loadingMoreProfiles }
+	return { refreshProfiles, fetchBlockedUsers, fetchProfilesBasedOnOption, loadMoreProfiles, hasMoreProfiles, loadingMoreProfiles }
 }
 
 export default useProfileFetcher;
