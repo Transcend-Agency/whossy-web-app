@@ -35,6 +35,11 @@ export function kmLabel(km: number): string {
 	return km < 1 ? "Under 1 km" : `${Math.round(km)} km`;
 }
 
+/** Advanced Search's Distance: "Under 1 km", "Within 50 km". */
+export function withinLabel(km: number): string {
+	return km < 1 ? "Under 1 km" : `Within ${Math.round(km)} km`;
+}
+
 /** "3.2 km" for someone's distance away. */
 export function distanceAwayLabel(km: number): string {
 	return `${km < 10 ? km.toFixed(1) : Math.round(km)} km`;

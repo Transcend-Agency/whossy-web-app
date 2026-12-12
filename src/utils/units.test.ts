@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { distanceAwayLabel, kmLabel, radiusFields, readRadiusKm, savedKm } from "./units";
+import { distanceAwayLabel, kmLabel, radiusFields, readRadiusKm, savedKm, withinLabel } from "./units";
 
 describe("km sliders", () => {
 	it("saves whole km between 1 and 300", () => {
@@ -12,6 +12,10 @@ describe("km sliders", () => {
 		expect(kmLabel(0)).toBe("Under 1 km");
 		expect(kmLabel(1)).toBe("1 km");
 		expect(kmLabel(80)).toBe("80 km");
+	});
+	it("labels Advanced Search's distance", () => {
+		expect(withinLabel(0)).toBe("Under 1 km");
+		expect(withinLabel(50)).toBe("Within 50 km");
 	});
 	it("labels distances away", () => {
 		expect(distanceAwayLabel(3.24)).toBe("3.2 km");

@@ -12,7 +12,7 @@ import { AdvancedOptions, NO_ADVANCED_OPTIONS, readAdvancedOptions } from "@/uti
 import { countryHasStates, countryNameForCode, stateName } from "@/utils/residence";
 import StateSelect from "@/components/ui/StateSelect";
 import SliderBar from "@/components/ui/SliderBar";
-import { DEFAULT_ADVANCED_DISTANCE_KM, MAX_DISTANCE_KM, kmLabel, savedKm } from "@/utils/units";
+import { DEFAULT_ADVANCED_DISTANCE_KM, MAX_DISTANCE_KM, savedKm, withinLabel } from "@/utils/units";
 import { notifyError } from "@/utils/notifyError";
 import { pressable } from "@/utils/pressable";
 
@@ -68,7 +68,7 @@ function valueLabel(key: OptionKey, o: AdvancedOptions): string {
 	if (key === "gender") return GENDER_OPTIONS.find((g) => g.value === o.gender)?.label ?? "Same as my profile";
 	if (key === "country_code") return countryNameForCode(o.country_code) ?? "Any";
 	if (key === "state_code") return stateName(o.country_code, o.state_code) ?? "Any";
-	if (key === "distance_km") return o.distance_km === null ? "Any" : `Within ${kmLabel(o.distance_km)}`;
+	if (key === "distance_km") return o.distance_km === null ? "Any" : withinLabel(o.distance_km);
 	const v = o[key];
 	return v === null ? "Any" : LISTS[key][v] ?? "Any";
 }
@@ -154,7 +154,7 @@ const AdvancedSearchSettings: React.FC<Props> = ({ uid, onClose }) => {
 			>
 				{editing === "distance_km" ? (
 					<div className="w-full flex flex-col gap-y-6 px-2">
-						<p className="text-[1.6rem] font-medium">{draft === null ? "Any distance" : `Within ${kmLabel(draft as number)}`}</p>
+						<p className="text-[1.6rem] font-medium">{draft === null ? "Any distance" : withinLabel(draft as number)}</p>
 						<SliderBar min={0} max={MAX_DISTANCE_KM} val={(draft as number | null) ?? DEFAULT_ADVANCED_DISTANCE_KM} rangeColor="#485FE6" trackColor="#E7E7E7"
 							getValue={(v) => setDraft(v)} />
 						<div className="flex justify-between text-[1.2rem] text-[#8A8A8E]"><span>0 km</span><span>{MAX_DISTANCE_KM} km</span></div>
