@@ -11,6 +11,7 @@ import ShortcutControls from './ShortcutControls';
 import MatchesSide from "@/components/dashboard/MatchesSide.tsx";
 import { useVerificationStatusBanner } from './VerificationStatusBanner';
 import { pressable } from '@/utils/pressable';
+import ResidencePrompt from './ResidencePrompt';
 
 type Notification = {
     id: string;
@@ -50,6 +51,7 @@ const Dashboard: React.FC = () => {
     }, [auth?.uid]);
 
     return <>
+        <ResidencePrompt />
         <div className='dashboard-layout hidden lg:block'>
             <ChatInterface />
             <AnimatePresence>
