@@ -13,7 +13,6 @@ const NEW_MEMBER_WINDOW_DAYS = 7;
 
 // C2: default search radius for "Popular in my area" when the viewer hasn't
 // set a distance preference — same default the onboarding slider starts at.
-const DEFAULT_DISCOVERY_RADIUS_MILES = 50;
 
 const alphabet = [
   {
@@ -1265,5 +1264,5 @@ export {
   family_goal, preference, formatServerTimeStamps,
   religion, love_language, zodiac, communication_style, education, countries, getTime, getUserDetails, formatTime12Hour, formatDate, checkUserProfileCompletion, formatFirebaseTimestampToTime,
   formatFirebaseTimestampToDate, filterOptions, cmToFeetAndInches, getFormattedDateFromFirebaseDate, kilogramsToPounds, addCommasToNumber,
-  NEW_MEMBER_WINDOW_DAYS, DEFAULT_DISCOVERY_RADIUS_MILES
+  NEW_MEMBER_WINDOW_DAYS
 };

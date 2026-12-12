@@ -8,7 +8,8 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import { useAuthStore } from '@/store/UserId';
 import { User } from '@/types/user';
 import { calculateAge } from '@/utils/age';
-import { distanceInMiles } from '@/utils/distance';
+import { distanceInKm } from '@/utils/distance';
+import { distanceAwayLabel } from '@/utils/units';
 import { hidesOnlineStatus, isRecentlyOnline } from '@/utils/presence';
 import { arrayRemove, arrayUnion, collection, doc, getDoc, getDocs, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { motion, useAnimationControls } from 'framer-motion';
@@ -296,7 +297,7 @@ const ViewProfile: React.FC<ViewProfileProps> = (
                                     }
                                     {!blockedUsers.includes(userData.uid as string) && typeof user?.latitude === 'number' && typeof user?.longitude === 'number' &&
                                         typeof userData.latitude === 'number' && typeof userData.longitude === 'number' &&
-                                        <p className="location">~ {distanceInMiles([user.latitude, user.longitude], [userData.latitude, userData.longitude]).toFixed(1)} mi away</p>}
+                                        <p className="location">~ {distanceAwayLabel(distanceInKm([user.latitude, user.longitude], [userData.latitude, userData.longitude]))} away</p>}
                                 </div>
                                 <motion.div initial={{ marginBottom: '2.8rem' }} className="name-row">
                                     <div className="left">

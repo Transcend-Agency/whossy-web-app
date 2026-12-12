@@ -12,6 +12,8 @@ import { useAuthStore } from "@/store/UserId";
 import { User, UserFilters } from "@/types/user";
 import { Oval } from "react-loader-spinner";
 import { notifyError } from '@/utils/notifyError';
+import { searchRadiusKm } from '@/utils/searchRadius';
+import { MAX_DISTANCE_KM, kmLabel, radiusFields, savedKm } from '@/utils/units';
 
 interface ProfileSettingsProps {
     activePage: boolean;
@@ -38,10 +40,11 @@ const Preferences: React.FC<ProfileSettingsProps> = ({ activePage, closePage, on
     }, s).catch(notifyError("Couldn't save your changes. Please try again.")) }
     const updateUserPreferences = async (s: UserFilters) => { updateUserProfile("filters", auth?.uid as string, () => { hideModal(); refetchUserFilters() }, s).catch(notifyError("Couldn't save your preferences. Please try again.")) }
     const [toggle, setToggle] = useState({ similar_interest: userFilters?.similar_interest, has_bio: userFilters?.has_bio })
-    const [userValue, setUserValue] = useState({ distance: userFilters?.distance })
+    const savedRadiusKm = searchRadiusKm(userFilters ?? null)
+    const [userValue, setUserValue] = useState({ distance: savedRadiusKm })
 
     useEffect(() => { setToggle({ similar_interest: userFilters?.similar_interest as boolean, has_bio: userFilters?.has_bio as boolean }) }, [userFilters?.similar_interest, userFilters?.has_bio])
-    useEffect(() => { setUserValue({ distance: userFilters?.distance as number }) }, [userFilters?.distance])
+    useEffect(() => { setUserValue({ distance: savedRadiusKm }) }, [savedRadiusKm])
 
 
     const [isSavingDistance, setIsSavingDistance] = useState(false)
@@ -79,14 +82,14 @@ const Preferences: React.FC<ProfileSettingsProps> = ({ activePage, closePage, on
                         <div className="bg-[#F6F6F6] py-2">
                             <div className="px-5">
                                 <div className="flex justify-between">
-                                    <div className="flex gap-x-4 items-center"> <p>Distance Radius</p> <div className="bg-white py-2 px-3 rounded-[4px]">{userValue.distance ?? 0} mi</div></div>
-                                    {userValue?.distance !== userFilters?.distance && <button className="modal__body__header__save-button" onClick={() => { setIsSavingDistance(true); updateUserPreferences({ distance: userValue.distance }).catch(e => console.error(e)); setTimeout(() => setIsSavingDistance(false), 1500) }}>{!isSavingDistance ? 'Save' : <Oval color="#485FE6" secondaryColor="#485FE6" width={14} height={14} />}</button>}
+                                    <div className="flex gap-x-4 items-center"> <p>Distance Radius</p> <div className="bg-white py-2 px-3 rounded-[4px]">{kmLabel(userValue.distance)}</div></div>
+                                    {savedKm(userValue.distance) !== savedRadiusKm && <button className="modal__body__header__save-button" onClick={() => { setIsSavingDistance(true); updateUserPreferences(radiusFields(userValue.distance)).catch(e => console.error(e)); setTimeout(() => setIsSavingDistance(false), 1500) }}>{!isSavingDistance ? 'Save' : <Oval color="#485FE6" secondaryColor="#485FE6" width={14} height={14} />}</button>}
                                 </div>
-                                <SliderBar val={userValue?.distance} getValue={(val) => setUserValue((prev) => ({ ...prev, distance: val }))} />
+                                <SliderBar min={0} max={MAX_DISTANCE_KM} val={userValue?.distance} getValue={(val) => setUserValue((prev) => ({ ...prev, distance: val }))} />
                                 {/* Says what the radius does, so nobody takes it for a hard
                                     limit on who they can see. Same wording as the mobile app. */}
                                 <p className="text-[1.2rem] text-gray mt-3">
-                                    When you swipe, people within this distance are shown first, then people further away. "Popular in my area" in Explore only shows people within this distance.
+                                    When you swipe, people within this distance are shown first, then people further away.
                                 </p>
                             </div>
                             {/* C6: "outreach" toggle removed — it was saved but never read by any

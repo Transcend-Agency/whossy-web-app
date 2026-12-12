@@ -6,9 +6,8 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import {useAuthStore} from "@/store/UserId.tsx";
 import {RECENCY_WINDOW_MS} from "@/utils/presence.ts";
 import {NEW_MEMBER_WINDOW_DAYS} from "@/constants";
-import {fetchUserFilters, searchRadiusMiles} from "@/utils/searchRadius.ts";
+import {fetchUserFilters, searchRadiusKm} from "@/utils/searchRadius.ts";
 import {activeAgeRange} from "@/utils/ageFilter.ts";
-import {milesToKm} from "@/utils/units.ts";
 import {fetchProfilesWithinRadius} from "@/utils/geoProfiles.ts";
 import {fetchHiddenUserIds} from "@/utils/blocking";
 import {
@@ -131,7 +130,7 @@ function useProfileFetcher() {
 		}
 		if (state.filter === F.popular) {
 			if (typeof me.latitude !== "number" || typeof me.longitude !== "number") return [];
-			const radiusKm = milesToKm(searchRadiusMiles(filters, me.distance));
+			const radiusKm = searchRadiusKm(filters, me);
 			const results = await fetchProfilesWithinRadius(collection(db, "users"), [me.latitude, me.longitude], radiusKm);
 			return results
 				.filter(r => matchesFilter(state.filter, state.ctx, r.profile, state.advanced))

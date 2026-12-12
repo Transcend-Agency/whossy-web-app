@@ -31,7 +31,7 @@ const initialState = {
     "relationship-preference": null,
     "gender-preference": null,
     "date-of-birth": null,
-    "distance-search": 50,
+    "distance-search": 80,
     interests: [],
     education: null,
     "drinking-preference": null,
