@@ -27,6 +27,7 @@ import useProfileFetcher from "@/hooks/useProfileFetcher.tsx";
 import SelectedProfileView from "@/components/dashboard/SelectedProfileView";
 import {useNavigationStore} from "@/store/NavigationStore.tsx";
 import AdvancedSearchSettings from '@/components/dashboard/AdvancedSearchSettings';
+import { saveBrowserLocation } from '@/utils/browserLocation';
 
 const Explore = () => {
 
@@ -56,6 +57,21 @@ const Explore = () => {
     const openProfilePage = (page: Parameters<typeof setPage>[0]) => { setPage(page); navigate('/dashboard/user-profile') }
     const sharedInterestsBadge = (p: User) => selectedOption === EXPLORE_FILTERS.similar && p.explore_shared_interests ? `${p.explore_shared_interests} shared interest${p.explore_shared_interests === 1 ? '' : 's'}` : undefined
     const isOnlineNow = (p: User) => !hidesOnlineStatus(p) && isRecentlyOnline(p.status)
+
+    // Advanced Search's Distance needs the viewer's location.
+    const [turningOnLocation, setTurningOnLocation] = useState(false)
+    const turnOnLocation = async () => {
+        if (!user?.uid || turningOnLocation) return
+        setTurningOnLocation(true)
+        try {
+            await saveBrowserLocation(user.uid)
+            await fetchProfilesBasedOnOption()
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Couldn't turn on location.")
+        } finally {
+            setTurningOnLocation(false)
+        }
+    }
 
     useEffect(() => {
         setPage('user-profile')
@@ -165,6 +181,16 @@ const Explore = () => {
                                             subtitle="Add the country you live in to see people who live in other countries."
                                             actionLabel="Add where you live"
                                             onAction={() => openProfilePage('edit-profile')}
+                                        />
+                                    }
+
+                                    {!exploreDataLoading && !exploreError && exploreEmptyReason === 'no-location' &&
+                                        <DiscoveryStateMessage
+                                            key="explore-no-location"
+                                            title="Turn on location"
+                                            subtitle="Turn on location to see people near you."
+                                            actionLabel={turningOnLocation ? "Turning on location..." : "Turn on location"}
+                                            onAction={turnOnLocation}
                                         />
                                     }
 

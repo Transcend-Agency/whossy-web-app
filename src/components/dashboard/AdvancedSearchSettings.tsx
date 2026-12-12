@@ -9,13 +9,16 @@ import AgeFilterSettings from "./AgeFilterSettings";
 import ConfirmModal from "@/components/ui/ConfirmModal";
 import ActionButton from "@/components/ui/ActionButton";
 import { AdvancedOptions, NO_ADVANCED_OPTIONS, readAdvancedOptions } from "@/utils/exploreFilters";
-import { countryNameForCode } from "@/utils/residence";
+import { countryHasStates, countryNameForCode, stateName } from "@/utils/residence";
+import StateSelect from "@/components/ui/StateSelect";
+import SliderBar from "@/components/ui/SliderBar";
+import { DEFAULT_ADVANCED_DISTANCE_KM, MAX_DISTANCE_KM, kmLabel, savedKm } from "@/utils/units";
 import { notifyError } from "@/utils/notifyError";
 import { pressable } from "@/utils/pressable";
 
 /**
  * Advanced Search's options (spec: "Explore Filter Cleanup" in the Whossy
- * vault). The same seven options as the mobile app, saved once in
+ * vault). The same options as the mobile app, saved once in
  * advancedSearchPreferences/{uid} under the same field names, so a change on
  * one app shows on the other. Every option starts at "Any".
  */
@@ -37,7 +40,9 @@ const DRINK_OPTIONS = drinking.length >= 5 ? drinking : [...drinking, "Not my th
 // smoke" on mobile (same saved index); search uses the clearer wording.
 const SMOKE_OPTIONS = smoking.map((s, i) => (i === 4 ? "Doesn't smoke" : s));
 
-const LISTS: Record<Exclude<OptionKey, "gender" | "country_code">, readonly string[]> = {
+type ListKey = Exclude<OptionKey, "gender" | "country_code" | "state_code" | "distance_km">;
+
+const LISTS: Record<ListKey, readonly string[]> = {
 	relationship_preference: preference,
 	smoke: SMOKE_OPTIONS,
 	drink: DRINK_OPTIONS,
@@ -48,6 +53,8 @@ const TITLES: Record<OptionKey, string> = {
 	gender: "Gender",
 	relationship_preference: "Relationship preference",
 	country_code: "Where they live",
+	state_code: "State they live in",
+	distance_km: "Distance",
 	smoke: "Smoking",
 	drink: "Drinking",
 	religion: "Religion",
@@ -60,6 +67,8 @@ const LEGACY_FIELDS = ["meet", "preference", "country", "zodiac", "education", "
 function valueLabel(key: OptionKey, o: AdvancedOptions): string {
 	if (key === "gender") return GENDER_OPTIONS.find((g) => g.value === o.gender)?.label ?? "Same as my profile";
 	if (key === "country_code") return countryNameForCode(o.country_code) ?? "Any";
+	if (key === "state_code") return stateName(o.country_code, o.state_code) ?? "Any";
+	if (key === "distance_km") return o.distance_km === null ? "Any" : `Within ${kmLabel(o.distance_km)}`;
 	const v = o[key];
 	return v === null ? "Any" : LISTS[key][v] ?? "Any";
 }
@@ -98,11 +107,20 @@ const AdvancedSearchSettings: React.FC<Props> = ({ uid, onClose }) => {
 	};
 
 	const open = (key: OptionKey) => {
-		setDraft(options[key] as string | number | null);
+		// Distance opens on a starting value; "Any" sets it back.
+		setDraft(key === "distance_km" ? options.distance_km ?? DEFAULT_ADVANCED_DISTANCE_KM : options[key] as string | number | null);
 		setEditing(key);
 	};
 
-	const choices: { value: string | number | null; label: string }[] = !editing
+	/** The options after saving `draft` for the option being edited. */
+	const withDraft = (key: OptionKey): AdvancedOptions => {
+		if (key === "distance_km") return { ...options, distance_km: draft === null ? null : savedKm(draft as number) };
+		// A different country (or none) clears the state.
+		if (key === "country_code") return { ...options, country_code: draft as string | null, state_code: draft === options.country_code ? options.state_code : null };
+		return { ...options, [key]: draft } as AdvancedOptions;
+	};
+
+	const choices: { value: string | number | null; label: string }[] = !editing || editing === "state_code" || editing === "distance_km"
 		? []
 		: editing === "gender"
 			? GENDER_OPTIONS
@@ -110,7 +128,10 @@ const AdvancedSearchSettings: React.FC<Props> = ({ uid, onClose }) => {
 				? [{ value: null, label: "Any" }, ...countries.map((c) => ({ value: c.code, label: `${c.flag}  ${c.name}` }))]
 				: [{ value: null, label: "Any" }, ...LISTS[editing].map((label, i) => ({ value: i, label }))];
 
-	const keys: OptionKey[] = ["gender", "relationship_preference", "country_code", "smoke", "drink", "religion"];
+	// State only once a country with states is chosen.
+	const keys: OptionKey[] = ["gender", "relationship_preference", "country_code",
+		...(options.country_code && countryHasStates(options.country_code) ? ["state_code" as const] : []),
+		"distance_km", "smoke", "drink", "religion"];
 
 	return (
 		<div className="settings-page__container">
@@ -127,11 +148,22 @@ const AdvancedSearchSettings: React.FC<Props> = ({ uid, onClose }) => {
 				showing={editing !== null}
 				hideModal={() => setEditing(null)}
 				title={editing ? TITLES[editing] : ""}
-				save={<button className="modal__body__header__save-button" onClick={() => editing && save({ ...options, [editing]: draft } as AdvancedOptions)}>
+				save={<button className="modal__body__header__save-button" onClick={() => editing && save(withDraft(editing))}>
 					{!saving ? "Save" : <Oval color="#485FE6" secondaryColor="#485FE6" width={20} height={20} />}
 				</button>}
 			>
-				{editing === "country_code" ? (
+				{editing === "distance_km" ? (
+					<div className="w-full flex flex-col gap-y-6 px-2">
+						<p className="text-[1.6rem] font-medium">{draft === null ? "Any distance" : `Within ${kmLabel(draft as number)}`}</p>
+						<SliderBar min={0} max={MAX_DISTANCE_KM} val={(draft as number | null) ?? DEFAULT_ADVANCED_DISTANCE_KM} rangeColor="#485FE6" trackColor="#E7E7E7"
+							getValue={(v) => setDraft(v)} />
+						<div className="flex justify-between text-[1.2rem] text-[#8A8A8E]"><span>0 km</span><span>{MAX_DISTANCE_KM} km</span></div>
+						<p className="text-[1.2rem] text-[#8A8A8E]">Nearest people show first. People who haven't shared their location don't show.</p>
+						<button className={`modal__select-options__option ${draft === null && "modal__select-options__option--selected"}`} onClick={() => setDraft(null)}>Any distance</button>
+					</div>
+				) : editing === "state_code" ? (
+					<StateSelect countryCode={options.country_code} value={draft as string | null} onChange={setDraft} allowAny />
+				) : editing === "country_code" ? (
 					<select aria-label="Where they live" value={draft ?? ""} onChange={(e) => setDraft(e.target.value || null)} className="block w-full border-gray-300 py-4 px-2 rounded-md text-[1.4rem]" style={{ border: "1px solid #a1a1a1" }}>
 						{choices.map((c) => <option key={String(c.value)} value={c.value ?? ""}>{c.label}</option>)}
 					</select>

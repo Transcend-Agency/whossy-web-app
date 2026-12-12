@@ -10,6 +10,7 @@ import {
 	readAdvancedOptions,
 	sharedInterestCount,
 	sortBySharedInterests,
+	sortNearestFirst,
 } from "./exploreFilters";
 
 const now = new Date(2026, 5, 15);
@@ -23,6 +24,8 @@ const ctx: ExploreContext = {
 	interests: ["Art", "Chess", "Cooking"],
 	preference: 2,
 	countryOfResidence: "NG",
+	// Lagos
+	location: [6.5244, 3.3792],
 	ageRange: null,
 	hiddenIds: [],
 };
@@ -111,5 +114,46 @@ describe("Advanced Search", () => {
 		for (const miss of [{ preference: 1 }, { country_of_residence: "GH" }, { smoke: 0 }, { drink: 0 }, { religion: 1 }]) {
 			expect(matchesFilter(F.advanced, ctx, { ...fits, ...miss }, o, now)).toBe(false);
 		}
+	});
+
+	it("reads state and distance, ignoring a state without a country", () => {
+		expect(readAdvancedOptions({ country_code: "NG", state_code: "LA", distance_km: 50 })).toMatchObject({ country_code: "NG", state_code: "LA", distance_km: 50 });
+		expect(readAdvancedOptions({ state_code: "LA" }).state_code).toBeNull();
+		expect(readAdvancedOptions({ distance_km: 0 }).distance_km).toBeNull();
+		expect(readAdvancedOptions({ distance_km: 301 }).distance_km).toBeNull();
+		expect(readAdvancedOptions({ distance_km: 12.5 }).distance_km).toBeNull();
+	});
+
+	it("filters by the state they live in", () => {
+		const o = { ...NO_ADVANCED_OPTIONS, country_code: "NG", state_code: "LA" };
+		expect(matchesFilter(F.advanced, ctx, woman({ country_of_residence: "NG", state_of_residence: "LA" }), o, now)).toBe(true);
+		expect(matchesFilter(F.advanced, ctx, woman({ country_of_residence: "NG", state_of_residence: "OY" }), o, now)).toBe(false);
+		expect(matchesFilter(F.advanced, ctx, woman({ country_of_residence: "NG" }), o, now)).toBe(false);
+	});
+
+	it("filters by distance and leaves out people with no location", () => {
+		const o = { ...NO_ADVANCED_OPTIONS, distance_km: 50 };
+		const ikeja = woman({ latitude: 6.6018, longitude: 3.3515 }); // about 9 km
+		const ibadan = woman({ latitude: 7.3775, longitude: 3.947 }); // about 110 km
+		expect(matchesFilter(F.advanced, ctx, ikeja, o, now)).toBe(true);
+		expect(matchesFilter(F.advanced, ctx, ibadan, o, now)).toBe(false);
+		expect(matchesFilter(F.advanced, ctx, woman(), o, now)).toBe(false);
+		expect(matchesFilter(F.advanced, ctx, ibadan, { ...o, distance_km: 300 }, now)).toBe(true);
+	});
+
+	it("asks for the viewer's location when Distance is set", () => {
+		const o = { ...NO_ADVANCED_OPTIONS, distance_km: 50 };
+		expect(emptyReasonFor(F.advanced, { ...ctx, location: null }, o)).toBe("no-location");
+		expect(emptyReasonFor(F.advanced, ctx, o)).toBeNull();
+		expect(emptyReasonFor(F.advanced, { ...ctx, location: null }, NO_ADVANCED_OPTIONS)).toBeNull();
+	});
+
+	it("shows nearest first, then newest first", () => {
+		const at = (uid: string, lat: number, lng: number, day: number) =>
+			woman({ uid, latitude: lat, longitude: lng, created_at: Timestamp.fromDate(new Date(2026, 0, day)) });
+		const far = at("far", 7.3775, 3.947, 20);
+		const nearOld = at("nearOld", 6.6018, 3.3515, 1);
+		const nearNew = at("nearNew", 6.6018, 3.3515, 10);
+		expect(sortNearestFirst(ctx, [far, nearOld, nearNew]).map((p) => p.uid)).toEqual(["nearNew", "nearOld", "far"]);
 	});
 });
