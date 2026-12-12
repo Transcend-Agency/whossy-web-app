@@ -5,14 +5,11 @@ import { doc, getDoc } from "firebase/firestore";
 // Explore's filter chips, in order (rules in utils/exploreFilters.ts). "In my
 // age range" was removed: the age filter applies to every list when it's on.
 // "Looking to date" became "Wants the same as you".
-const filterOptions = ["Discover", "Similar interest", "Online", "New members", "Popular in my area", "Wants the same as you", "Outside my country"]
+const filterOptions = ["Discover", "Similar interest", "Online", "New members", "Wants the same as you", "Outside my country"]
 
 // C2: one shared window, replacing the filter's old 14-day cutoff and the
 // "New" badge's old, independent 2-day cutoff — they used to disagree.
 const NEW_MEMBER_WINDOW_DAYS = 7;
-
-// C2: default search radius for "Popular in my area" when the viewer hasn't
-// set a distance preference — same default the onboarding slider starts at.
 
 const alphabet = [
   {

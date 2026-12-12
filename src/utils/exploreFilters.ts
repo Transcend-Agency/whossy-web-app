@@ -16,7 +16,6 @@ export const EXPLORE_FILTERS = {
 	similar: "Similar interest",
 	online: "Online",
 	newMembers: "New members",
-	popular: "Popular in my area",
 	sameIntent: "Wants the same as you",
 	outside: "Outside my country",
 	advanced: "Advanced Search",
