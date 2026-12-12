@@ -1,13 +1,14 @@
 import * as Slide from "@radix-ui/react-slider";
 import React, { useEffect, useState } from "react";
 import { useOnboardingStore } from "../../store/OnboardingStore";
+import { DEFAULT_SEARCH_RADIUS_KM, MAX_DISTANCE_KM, kmLabel, savedKm } from "@/utils/units";
 
 interface SliderProps {
   getDistance?: (s: number) => void;
 }
 
 const Slider: React.FC<SliderProps> = ({ getDistance }) => {
-  const [distance, setDistance] = useState(50);
+  const [distance, setDistance] = useState(DEFAULT_SEARCH_RADIUS_KM);
   const { "onboarding-data": data, updateOnboardingData } =
     useOnboardingStore();
 
@@ -26,7 +27,7 @@ const Slider: React.FC<SliderProps> = ({ getDistance }) => {
         <div className="bg-white size-[20.8rem] rounded-full flex justify-center items-center">
           <div className="bg-[#F6F6F6] size-[14.4rem] rounded-full flex justify-center items-center">
             <p className="font-bold">
-              {distance} {distance === 1 ? "mile" : "miles"}
+              {kmLabel(distance)}
             </p>
           </div>
         </div>
@@ -41,12 +42,12 @@ const Slider: React.FC<SliderProps> = ({ getDistance }) => {
           height: "20px",
         }}
         value={[distance]}
-        max={100}
-        min={1}
+        max={MAX_DISTANCE_KM}
+        min={0}
         step={1}
         onValueChange={(e) => {
           setDistance(e[0]);
-          updateOnboardingData({ "distance-search": e[0] });
+          updateOnboardingData({ "distance-search": savedKm(e[0]) });
           getDistance && getDistance(e[0]);
         }}
       >

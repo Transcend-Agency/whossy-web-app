@@ -1,4 +1,5 @@
 import { UserFilters } from "@/types/user";
+import { DEFAULT_SEARCH_RADIUS_KM, radiusFields } from "@/utils/units";
 
 /**
  * The saved search a new account starts with. The mobile app writes the same
@@ -10,10 +11,10 @@ import { UserFilters } from "@/types/user";
  */
 export const buildDefaultFilters = (
 	meet?: number | null,
-	distance?: number | null
+	distanceKm?: number | null
 ): UserFilters => ({
 	meet: meet ?? 2,
-	distance: distance ?? 50,
+	...radiusFields(distanceKm ?? DEFAULT_SEARCH_RADIUS_KM),
 	outreach: true,
 	has_bio: false,
 	similar_interest: false,

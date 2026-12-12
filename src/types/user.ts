@@ -4,7 +4,10 @@ export type User = {
   bio?: string | null;
   date_of_birth?: Timestamp | Date | null;
   created_at?: Timestamp | Date | null;
+  // Swipe-deck radius: distance_km is the real value; distance is the same in
+  // whole miles for app versions that predate km (see utils/units.ts).
   distance?: number | null;
+  distance_km?: number | null;
   geohash?: string | null;
   is_premium?: boolean | null;
   drink?: number | null;
@@ -21,6 +24,8 @@ export type User = {
   country_of_origin?: string | null;
   // Where they live, picked from a list (Explore "Outside my country", Advanced Search).
   country_of_residence?: string | null;
+  // State code from data/states.json for that country; null when unset.
+  state_of_residence?: string | null;
   // Set by Explore's Similar interest list for the card's "N shared interests"; never stored.
   explore_shared_interests?: number;
   email?: string | null;
@@ -120,6 +125,7 @@ export type UserFilters = {
   saved_age_range?: { max: number; min: number } | null;
   city?: string;
   distance?: number;
+  distance_km?: number;
   communication_style?: number;
   country?: string;
   dietary?: number;

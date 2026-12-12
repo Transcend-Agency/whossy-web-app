@@ -1,12 +1,12 @@
 export interface Ranked<T> {
 	profile: T;
 	/** Null when either person has no saved location. */
-	distanceMiles: number | null;
+	distanceKm: number | null;
 }
 
 /** Nearest first; unknown distances go last, keeping their order. */
 export function sortNearestFirst<T>(items: Ranked<T>[]): Ranked<T>[] {
-	return [...items].sort((a, b) => (a.distanceMiles ?? Infinity) - (b.distanceMiles ?? Infinity));
+	return [...items].sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
 }
 
 /**

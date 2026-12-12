@@ -6,9 +6,8 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import {useAuthStore} from "@/store/UserId.tsx";
 import {RECENCY_WINDOW_MS} from "@/utils/presence.ts";
 import {NEW_MEMBER_WINDOW_DAYS} from "@/constants";
-import {fetchUserFilters, searchRadiusMiles} from "@/utils/searchRadius.ts";
+import {fetchUserFilters} from "@/utils/searchRadius.ts";
 import {activeAgeRange} from "@/utils/ageFilter.ts";
-import {milesToKm} from "@/utils/units.ts";
 import {fetchProfilesWithinRadius} from "@/utils/geoProfiles.ts";
 import {fetchHiddenUserIds} from "@/utils/blocking";
 import {
@@ -21,6 +20,7 @@ import {
 	readAdvancedOptions,
 	sharedInterestCount,
 	sortBySharedInterests,
+	sortNearestFirst,
 } from "@/utils/exploreFilters.ts";
 
 /**
@@ -33,9 +33,9 @@ import {
  * and the mobile app reads and checks in the same way, giving the same people
  * in the same order.
  *
- * Similar interest, Online and Popular in my area sort on something other
- * than sign-up date, so they read their whole candidate list first and page
- * through it here.
+ * Similar interest, Online and Advanced Search with a
+ * Distance sort on something other than sign-up date, so they read their
+ * whole candidate list first and page through it here.
  */
 const PAGE_SIZE = 24;
 const SCAN_BATCH = 150;
@@ -91,11 +91,12 @@ function useProfileFetcher() {
 			interests: me.interests ?? [],
 			preference: typeof me.preference === "number" ? me.preference : null,
 			countryOfResidence: me.country_of_residence?.trim() || null,
+			location: typeof me.latitude === "number" && typeof me.longitude === "number" ? [me.latitude, me.longitude] : null,
 			ageRange: activeAgeRange(filters),
 			hiddenIds,
 		};
 		const advanced = readAdvancedOptions(advancedSnap?.exists() ? advancedSnap.data() : null);
-		return { me, filters, ctx, advanced };
+		return { ctx, advanced };
 	};
 
 	const usersByNewest = () => query(collection(db, "users"), orderBy("created_at", "desc"));
@@ -119,8 +120,13 @@ function useProfileFetcher() {
 	};
 
 	/** Lists sorted by something other than sign-up date: read them whole. */
-	const readWholeList = async (state: ListState, me: User, filters: Awaited<ReturnType<typeof fetchUserFilters>>) => {
+	const readWholeList = async (state: ListState) => {
 		const keep = (people: User[]) => people.filter(u => matchesFilter(state.filter, state.ctx, u, state.advanced));
+		if (state.filter === F.advanced && state.advanced.distance_km !== null && state.ctx.location) {
+			// Advanced Search with Distance: everyone within it, nearest first.
+			const results = await fetchProfilesWithinRadius(collection(db, "users"), state.ctx.location, state.advanced.distance_km);
+			return sortNearestFirst(state.ctx, keep(results.map(r => r.profile)));
+		}
 		if (state.filter === F.online) {
 			// Seen in the last few minutes, most recent first. People who
 			// hide their online status have no lastSeen (functions/src/presence.ts).
@@ -128,15 +134,6 @@ function useProfileFetcher() {
 				where("status.lastSeen", ">=", Date.now() - RECENCY_WINDOW_MS),
 				orderBy("status.lastSeen", "desc"), limit(MAX_FULL_SCAN)));
 			return keep(snap.docs.map(d => d.data() as User));
-		}
-		if (state.filter === F.popular) {
-			if (typeof me.latitude !== "number" || typeof me.longitude !== "number") return [];
-			const radiusKm = milesToKm(searchRadiusMiles(filters, me.distance));
-			const results = await fetchProfilesWithinRadius(collection(db, "users"), [me.latitude, me.longitude], radiusKm);
-			return results
-				.filter(r => matchesFilter(state.filter, state.ctx, r.profile, state.advanced))
-				.sort((a, b) => (b.profile.popularity_score_30d ?? 0) - (a.profile.popularity_score_30d ?? 0) || a.distanceKm - b.distanceKm)
-				.map(r => r.profile);
 		}
 		// Similar interest: everyone who shares one, most shared first.
 		await scan(state, Number.MAX_SAFE_INTEGER, MAX_FULL_SCAN);
@@ -158,9 +155,9 @@ function useProfileFetcher() {
 			let state = listRef.current;
 			if (!append || !state) {
 				const filter = (Object.values(F) as string[]).includes(selectedOption) ? selectedOption as ExploreFilterLabel : F.discover;
-				const { me, filters, ctx, advanced } = await loadContext(user.uid, blockedUsers);
+				const { ctx, advanced } = await loadContext(user.uid, blockedUsers);
 				state = { filter, ctx, advanced, source: null, cursor: null, done: false, buffer: [] };
-				const reason = emptyReasonFor(filter, ctx);
+				const reason = emptyReasonFor(filter, ctx, advanced);
 				if (reason) {
 					state.done = true;
 					if (request === requestRef.current) {
@@ -170,9 +167,9 @@ function useProfileFetcher() {
 					}
 					return;
 				}
-				if (filter === F.online || filter === F.popular || filter === F.similar) {
+				if (filter === F.online || filter === F.similar || (filter === F.advanced && advanced.distance_km !== null)) {
 					state.source = usersByNewest();
-					state.buffer = await readWholeList(state, me, filters);
+					state.buffer = await readWholeList(state);
 					state.done = true;
 				} else if (filter === F.newMembers) {
 					const cutoff = new Date();

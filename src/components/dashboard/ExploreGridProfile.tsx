@@ -40,7 +40,7 @@ const ExploreGridProfile: FC<ExploreGridProfileProps> = ({profile_image, distanc
                         {isNewUser && <figure className='flex gap-x-3 text-[13px] items-center bg-red w-fit rounded-md p-2'>
                             <img className={`size-[8.5px]`} src="/assets/icons/leaf.svg" alt={``} /> New
                         </figure>}
-                        {distance && <span className={`text-[10px]`}>~{distance} miles</span>}
+                        {distance && <span className={`text-[10px]`}>~{distance} km</span>}
                     </div>
                     {hasBeenLiked && <motion.img initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="size-[20px] block" src="/assets/icons/heart.svg" alt="Liked" />}
                 </div>

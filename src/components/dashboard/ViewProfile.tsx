@@ -1,5 +1,5 @@
 import ReportModal from "@/components/dashboard/ReportModal.tsx";
-import { countryNameForCode } from "@/utils/residence";
+import { residenceLabel } from "@/utils/residence";
 import { drinking, education, family_goal, preference, relationship_preferences, religion, smoking, workout } from '@/constants';
 import { db } from "@/firebase";
 import useSyncUserLikes from "@/hooks/useSyncUserLikes.tsx";
@@ -8,7 +8,8 @@ import useDashboardStore from "@/store/useDashboardStore.tsx";
 import { useAuthStore } from '@/store/UserId';
 import { User } from '@/types/user';
 import { calculateAge } from '@/utils/age';
-import { distanceInMiles } from '@/utils/distance';
+import { distanceInKm } from '@/utils/distance';
+import { distanceAwayLabel } from '@/utils/units';
 import { hidesOnlineStatus, isRecentlyOnline } from '@/utils/presence';
 import { arrayRemove, arrayUnion, collection, doc, getDoc, getDocs, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { motion, useAnimationControls } from 'framer-motion';
@@ -296,7 +297,7 @@ const ViewProfile: React.FC<ViewProfileProps> = (
                                     }
                                     {!blockedUsers.includes(userData.uid as string) && typeof user?.latitude === 'number' && typeof user?.longitude === 'number' &&
                                         typeof userData.latitude === 'number' && typeof userData.longitude === 'number' &&
-                                        <p className="location">~ {distanceInMiles([user.latitude, user.longitude], [userData.latitude, userData.longitude]).toFixed(1)} mi away</p>}
+                                        <p className="location">~ {distanceAwayLabel(distanceInKm([user.latitude, user.longitude], [userData.latitude, userData.longitude]))} away</p>}
                                 </div>
                                 <motion.div initial={{ marginBottom: '2.8rem' }} className="name-row">
                                     <div className="left">
@@ -391,7 +392,7 @@ const ViewProfile: React.FC<ViewProfileProps> = (
                                     {/* Where they live, picked from a list. Older profiles that
                                         haven't set it show nothing here rather than where they're from. */}
                                     <p className="content-item__info__title">Stays in</p>
-                                    <p className="content-item__info__text">{countryNameForCode(userData.country_of_residence) ?? 'Not set yet'}</p>
+                                    <p className="content-item__info__text">{residenceLabel(userData.country_of_residence, userData.state_of_residence) ?? 'Not set yet'}</p>
                                 </div>
                                 <div className="content-item__info">
                                     <p className="content-item__info__title">Gender</p>

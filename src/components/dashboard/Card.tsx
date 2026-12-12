@@ -20,7 +20,7 @@ const Card = () => {
           <div className="absolute bottom-0 space-y-[1.2rem] bg-gradient-to-t from-black">
             <span className="flex items-center text-white text-[1.4rem] px-[1.6rem] space-x-[0.8rem]">
               <Status status="Recent" />
-              <p>~ {distance} mi away</p>
+              <p>~ {distance} km away</p>
             </span>
             <div className="flex space-x-[0.8rem] items-center px-[1.6rem]">
               <h1 className="text-[2.4rem] text-white">

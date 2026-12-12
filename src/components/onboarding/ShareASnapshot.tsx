@@ -14,6 +14,7 @@ import { OnboardingProps } from "@/types/onboarding";
 import { AdvancedSearchPreferences } from "@/types/user.ts";
 import { toBirthDate } from "@/utils/birthDate";
 import { buildDefaultFilters } from "@/utils/defaultFilters";
+import { DEFAULT_SEARCH_RADIUS_KM, radiusFields } from "@/utils/units";
 
 const ShareASnapshot: FC<OnboardingProps> = ({ advance, goBack }) => {
     const { photos, setPhotos, reset: resetPhoto } = usePhotoStore();
@@ -44,7 +45,7 @@ const ShareASnapshot: FC<OnboardingProps> = ({ advance, goBack }) => {
                 // localStorage as JSON, so after a reload this is an ISO string,
                 // which is not a timestamp and is refused by the rules.
                 date_of_birth: toBirthDate(data["date-of-birth"]),
-                distance: data["distance-search"],
+                ...radiusFields(data["distance-search"] ?? DEFAULT_SEARCH_RADIUS_KM),
                 drink: data["drinking-preference"],
                 education: data.education,
                 interests: data.interests,
@@ -90,7 +91,7 @@ const ShareASnapshot: FC<OnboardingProps> = ({ advance, goBack }) => {
 
             // The mobile app creates this at onboarding too. Without it the
             // Preferences page has nothing to show for distance and age range
-            // ("0 mi", "NIL - NIL") and the matching deck has no saved search.
+            // ("0 km", "NIL - NIL") and the matching deck has no saved search.
             await setDoc(
                 doc(db, "filters", auth.uid as string),
                 buildDefaultFilters(data["gender-preference"], data["distance-search"]),

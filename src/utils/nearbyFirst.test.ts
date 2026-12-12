@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { nearbyFirst, sortNearestFirst } from "./nearbyFirst";
 
-const p = (uid: string, distanceMiles: number | null) => ({ profile: { uid }, distanceMiles });
+const p = (uid: string, distanceKm: number | null) => ({ profile: { uid }, distanceKm });
 const ids = (list: { uid?: string | null }[]) => list.map((u) => u.uid);
 
 describe("sortNearestFirst", () => {

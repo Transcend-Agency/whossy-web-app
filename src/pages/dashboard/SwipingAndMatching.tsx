@@ -34,10 +34,10 @@ import {uid} from 'react-uid';
 import Cat from "../../Cat.json";
 import {User} from "@/types/user";
 import {calculateAge} from "@/utils/age";
-import {distanceInMiles} from "@/utils/distance";
-import {milesToKm} from "@/utils/units";
+import {distanceInKm} from "@/utils/distance";
+import {distanceAwayLabel, readRadiusKm} from "@/utils/units";
 import {fetchProfilesWithinRadius} from "@/utils/geoProfiles";
-import {fetchUserFilters, searchRadiusMiles} from "@/utils/searchRadius";
+import {fetchUserFilters, searchRadiusKm} from "@/utils/searchRadius";
 import {AgeRange, activeAgeRange, birthDateBounds, isInAgeRange} from "@/utils/ageFilter";
 import {nearbyFirst, Ranked} from "@/utils/nearbyFirst";
 import {hidesOnlineStatus, isRecentlyOnline} from "@/utils/presence";
@@ -148,12 +148,11 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
         }
     }
 
-    // C3: this used to compute real kilometres (haversineDistance) but label
-    // them "miles" — distanceInMiles is the actual unit shown everywhere else.
-    const distanceAwayInMiles: number | null =
+    // Distances are shown in km everywhere (utils/units.ts).
+    const distanceAwayKm: number | null =
         typeof loggedUserData?.latitude === 'number' && typeof loggedUserData?.longitude === 'number' &&
         typeof item.latitude === 'number' && typeof item.longitude === 'number'
-            ? distanceInMiles([loggedUserData.latitude, loggedUserData.longitude], [item.latitude, item.longitude])
+            ? distanceInKm([loggedUserData.latitude, loggedUserData.longitude], [item.latitude, item.longitude])
             : null;
 
 
@@ -390,7 +389,7 @@ const ProfileCard: React.FC<ProfileCardProps> = ({
                         <div className="preview-profile__profile-details">
                             <div className="status-row">
                                 {!hidesOnlineStatus(item) && isRecentlyOnline(item.status) && <div className="active-badge">Online</div>}
-                                <p className="location">{distanceAwayInMiles != null ? `~ ${distanceAwayInMiles.toFixed(1)} miles away` : `loading...`}</p>
+                                <p className="location">{distanceAwayKm != null ? `~ ${distanceAwayLabel(distanceAwayKm)} away` : `loading...`}</p>
                             </div>
                             <motion.div animate={expanded ? { marginBottom: '2.8rem' } : { marginBottom: '1.2rem' }} className="name-row">
                                 <div className="left">
@@ -740,8 +739,8 @@ const SwipingAndMatching = () => {
                 profile.uid !== user.uid;
             const rank = (profile: User): Ranked<User> => ({
                 profile,
-                distanceMiles: center && typeof profile.latitude === 'number' && typeof profile.longitude === 'number'
-                    ? distanceInMiles(center, [profile.latitude, profile.longitude])
+                distanceKm: center && typeof profile.latitude === 'number' && typeof profile.longitude === 'number'
+                    ? distanceInKm(center, [profile.latitude, profile.longitude])
                     : null,
             });
 
@@ -751,8 +750,8 @@ const SwipingAndMatching = () => {
                 nearbyIdsRef.current = new Set();
                 if (center) {
                     try {
-                        const radiusMiles = searchRadiusMiles(searchFilters, loggedUserData.distance ?? user.distance);
-                        const found = await fetchProfilesWithinRadius(audienceQuery, center, milesToKm(radiusMiles));
+                        const radiusKm = searchRadiusKm(searchFilters, readRadiusKm(loggedUserData) !== null ? loggedUserData : user);
+                        const found = await fetchProfilesWithinRadius(audienceQuery, center, radiusKm);
                         nearbyIdsRef.current = new Set(found.map(r => r.profile.uid as string));
                         nearby = found.map(r => r.profile).filter(isDiscoverable).map(rank);
                     } catch (error) {
