@@ -21,6 +21,8 @@ import useAccountSetupFormStore from '../store/AccountSetup';
 import { FormData } from '../types/auth';
 import { withTypedDialCode } from '@/utils/phoneNumber';
 import { useAuthStore } from '@/store/UserId';
+import StateSelect from '@/components/ui/StateSelect';
+import { isResidenceComplete, onlyStateOf } from '@/utils/residence';
 // import firebase from "firebase/compat";
 // import auth = firebase.auth;
 
@@ -35,20 +37,29 @@ const AccountNamesFormSchema: ZodType<{ first_name: string; last_name: string }>
         first_name: z.string().min(1, { message: "First Name is required" }),
         last_name: z.string().min(1, { message: "Last Name is required" }),
     })
-const AccountCountriesFormSchema: ZodType<{ phone_number: string; country_of_residence: string }> = z
+// A state is required whenever the chosen country has states.
+const stateChosenWhenNeeded = (data: { country_of_residence: string; state_of_residence?: string }) =>
+    isResidenceComplete(data.country_of_residence, data.state_of_residence)
+const STATE_REQUIRED = { message: "Choose your state or region", path: ["state_of_residence"] }
+
+const AccountCountriesFormSchema: ZodType<{ phone_number: string; country_of_residence: string; state_of_residence?: string }> = z
     .object({
         phone_number: z.string().min(4, { message: "Phone Number is required" }),
         country_of_residence: z.string().min(1, { message: "Choose the country you live in" }),
+        state_of_residence: z.string().optional(),
     })
     .refine((data) => isPossiblePhoneNumber(data.phone_number), {
         message: "Please Enter a Valid Phone Number",
         path: ["phone_number"], // path of error
     })
-const AccountCountriesFormSchemaForPhoneNumberAuthentication: ZodType<{ email: string; country_of_residence: string }> = z
+    .refine(stateChosenWhenNeeded, STATE_REQUIRED)
+const AccountCountriesFormSchemaForPhoneNumberAuthentication: ZodType<{ email: string; country_of_residence: string; state_of_residence?: string }> = z
     .object({
         email: z.string().min(1, { message: "Email is required" }).email({ message: "Email is invalid" }),
         country_of_residence: z.string().min(1, { message: "Choose the country you live in" }),
+        state_of_residence: z.string().optional(),
     })
+    .refine(stateChosenWhenNeeded, STATE_REQUIRED)
 const AccountGenderFormSchema: ZodType<{ gender: string; }> = z
     .object({
         gender: z.string().min(1, { message: "Gender is required" }),
@@ -86,6 +97,7 @@ const FillInAccountNames: React.FC<AccountSetupFormPage> = ({ advance, pageKey }
 const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, pageKey }) => {
     const phone_number = useAccountSetupFormStore(state => state.userData.phone_number)
     const country_of_residence = useAccountSetupFormStore(state => state.userData.country_of_residence)
+    const state_of_residence = useAccountSetupFormStore(state => state.userData.state_of_residence)
     const setCountryAndPhoneData = useAccountSetupFormStore(state => state.setCountryAndPhoneData)
     const auth_provider = useAccountSetupFormStore(state => state.userData.auth_provider)
     const updateAccountSetupUserData = useAccountSetupFormStore(state => state.updateUserData)
@@ -94,15 +106,18 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
         handleSubmit,
         control,
         formState: { errors },
-        register
+        register,
+        setValue,
+        watch
     } = useForm<FormData>({
         resolver: zodResolver(auth_provider == 'phone' ? AccountCountriesFormSchemaForPhoneNumberAuthentication : AccountCountriesFormSchema),
         mode: 'onBlur',
         defaultValues: auth_provider == 'phone' ? {
-            email, country_of_residence
+            email, country_of_residence, state_of_residence
         } : {
             phone_number,
-            country_of_residence
+            country_of_residence,
+            state_of_residence
         }
     });
 
@@ -118,7 +133,7 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                 if (result.docs.length > 0) {
                     setRequestError("Email Already Exists")
                 } else {
-                    updateAccountSetupUserData({ country_of_residence: data.country_of_residence, email: data.email })
+                    updateAccountSetupUserData({ country_of_residence: data.country_of_residence, state_of_residence: data.state_of_residence || '', email: data.email })
                     advance()
                 }
             }
@@ -130,6 +145,7 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                 } else {
                     setCountryAndPhoneData({
                         country_of_residence: data.country_of_residence!,
+                        state_of_residence: data.state_of_residence || '',
                         phone_number: data.phone_number!,
                     })
                     advance()
@@ -178,12 +194,23 @@ const FillInCountries: React.FC<AccountSetupFormPage> = ({ advance, goBack, page
                                     className='countries-select w-[calc(100%-3rem)]'
                                     searchable
                                     selected={selected}
-                                    onSelect={(code) => { setSelected(code); onChange(code) }}
+                                    onSelect={(code) => {
+                                        setSelected(code); onChange(code)
+                                        // A new country clears the state (or picks its only one).
+                                        setValue('state_of_residence', onlyStateOf(code) ?? '')
+                                    }}
                                 />
                                 <div className='error-message-container'><motion.span animate={{ opacity: errors?.country_of_residence?.message ? 1 : 0, transition: { duration: 0.2 } }} className="error-message">{errors?.country_of_residence?.message as string}</motion.span></div>
                             </>
                         )}
                     />
+                    <Controller control={control} name={"state_of_residence"}
+                        render={({ field: { onChange, value } }) => (
+                            <StateSelect countryCode={watch('country_of_residence')} value={value} onChange={(code) => onChange(code ?? '')} hasError={!!errors?.state_of_residence?.message}
+                                className='w-[calc(100%-3rem)] py-5 px-4 rounded-[0.8rem] text-[1.6rem] bg-white' />
+                        )}
+                    />
+                    {errors?.state_of_residence?.message && <div className='error-message-container'><motion.span animate={{ opacity: 1 }} className="error-message">{errors.state_of_residence.message as string}</motion.span></div>}
                     <button className='w-full rounded-[0.8rem] cursor-pointer bg-[#F2243E] py-6 text-white text-[1.8rem] font-medium leading-[2.16rem] active:scale-[0.98] disabled:hover:scale-100 disabled:opacity-70 transition-all duration-200 flex items-center justify-center'> {!loading ? "Continue" : <motion.img key="loading-image" className='button__loader' src='/assets/icons/loader.gif' />} </button>
                 </form>
             </div>
