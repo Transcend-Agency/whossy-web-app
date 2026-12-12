@@ -1,4 +1,4 @@
-import { countryNameForCode } from "@/utils/residence";
+import { residenceLabel } from "@/utils/residence";
 import { doc, setDoc, updateDoc } from "firebase/firestore";
 import { db } from "@/firebase";
 import { motion } from "framer-motion";
@@ -71,7 +71,7 @@ const EditProfile: React.FC<EditProfileProps> = ({ activePage, activeSubPage, cl
 
     return (
         <>
-            <ResidenceSettingsModal showing={settingsModalShowing === 'residence'} hideModal={hideModal} code={userData?.country_of_residence} handleSave={async (country_of_residence) => { await updateUser({ country_of_residence }) }} />
+            <ResidenceSettingsModal showing={settingsModalShowing === 'residence'} hideModal={hideModal} code={userData?.country_of_residence} stateCode={userData?.state_of_residence} handleSave={async (country_of_residence, state_of_residence) => { await updateUser({ country_of_residence, state_of_residence }) }} />
             <MeetSettingsModal showing={settingsModalShowing === 'meet'} hideModal={hideModal} userMeet={userData?.meet} handleSave={updateMeet} />
             <NameSettingsModal showing={settingsModalShowing === 'name'} hideModal={hideModal} first_name={userData?.first_name as string} last_name={userData?.last_name as string} handleSave={(first_name, last_name) =>
             {updateUser({first_name, last_name})}} />
@@ -115,7 +115,7 @@ const EditProfile: React.FC<EditProfileProps> = ({ activePage, activeSubPage, cl
                             // @ts-expect-error legacy type mismatch
                         ['Birthday', userData?.date_of_birth ? getFormattedDateFromFirebaseDate(userData?.date_of_birth) : '', () => {  }],
                         ['Gender', userData?.gender as string, () => {}],
-                        ['Where you live', countryNameForCode(userData?.country_of_residence) ?? 'Choose', () => setSettingsModalShowing('residence')],
+                        ['Where you live', residenceLabel(userData?.country_of_residence, userData?.state_of_residence) ?? 'Choose', () => setSettingsModalShowing('residence')],
                         ['I want to meet', ["Men", "Women", "Everyone"][userData?.meet as number] ?? 'Choose', () => setSettingsModalShowing('meet')],
                         ['Email', userData?.email as string,
                             () => { }],

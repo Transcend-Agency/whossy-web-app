@@ -1,3 +1,5 @@
+import StateSelect from "@/components/ui/StateSelect";
+import { countryHasStates, isResidenceComplete, onlyStateOf } from "@/utils/residence";
 import * as Slider from "@radix-ui/react-slider"
 import { motion } from "framer-motion"
 import React, { useEffect, useRef, useState } from "react"
@@ -156,25 +158,29 @@ export const MeetSettingsModal: React.FC<DashboardSettingsModalProps & { userMee
     )
 }
 
-// Where you live, saved as a two-letter country code (users.country_of_residence).
-export const ResidenceSettingsModal: React.FC<DashboardSettingsModalProps & { code: string | null | undefined, handleSave: (code: string) => Promise<void> }> = ({ showing, hideModal, code, handleSave }) => {
+// Where you live: a two-letter country code (users.country_of_residence) and,
+// when the country has states, a state code (users.state_of_residence).
+export const ResidenceSettingsModal: React.FC<DashboardSettingsModalProps & { code: string | null | undefined, stateCode: string | null | undefined, handleSave: (code: string, stateCode: string | null) => Promise<void> }> = ({ showing, hideModal, code, stateCode, handleSave }) => {
     const [selected, setSelected] = useState(code ?? '')
+    const [selectedState, setSelectedState] = useState<string | null>(stateCode ?? null)
     const [isLoading, setIsLoading] = useState(false)
-    useEffect(() => { setSelected(code ?? '') }, [code])
+    useEffect(() => { setSelected(code ?? ''); setSelectedState(stateCode ?? null) }, [code, stateCode, showing])
+    const complete = isResidenceComplete(selected, selectedState)
     return (
-        <DashboardSettingsModal showing={showing} hideModal={hideModal} title="Where you live" save={<button className="modal__body__header__save-button" disabled={!selected} onClick={async () => {
-            if (!selected) return
+        <DashboardSettingsModal showing={showing} hideModal={hideModal} title="Where you live" save={<button className="modal__body__header__save-button" disabled={!complete} onClick={async () => {
+            if (!complete) return
             setIsLoading(true);
-            await handleSave(selected);
+            await handleSave(selected, countryHasStates(selected) ? selectedState : null);
             setIsLoading(false)
         }}>{!isLoading ? 'Save' : <Oval color="#485FE6" secondaryColor="#485FE6" width={20} height={20} />}</button>}>
-            <div className="w-full">
-                <select aria-label="Country you live in" value={selected} onChange={(e) => setSelected(e.target.value)} className="block w-full border-gray-300 py-4 px-2 rounded-md shadow-sm text-[1.4rem]" style={{ border: '1px solid #a1a1a1' }}>
+            <div className="w-full flex flex-col gap-y-4">
+                <select aria-label="Country you live in" value={selected} onChange={(e) => { setSelected(e.target.value); setSelectedState(onlyStateOf(e.target.value)) }} className="block w-full border-gray-300 py-4 px-2 rounded-md shadow-sm text-[1.4rem]" style={{ border: '1px solid #a1a1a1' }}>
                     <option value="" disabled>Choose a country</option>
                     {countries.map((country) => (
                         <option key={country.code} value={country.code}>{country.flag}  {country.name}</option>
                     ))}
                 </select>
+                <StateSelect countryCode={selected} value={selectedState} onChange={setSelectedState} />
             </div>
         </DashboardSettingsModal>
     )

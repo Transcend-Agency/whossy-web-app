@@ -1,5 +1,5 @@
 import ReportModal from "@/components/dashboard/ReportModal.tsx";
-import { countryNameForCode } from "@/utils/residence";
+import { residenceLabel } from "@/utils/residence";
 import { drinking, education, family_goal, preference, relationship_preferences, religion, smoking, workout } from '@/constants';
 import { db } from "@/firebase";
 import useSyncUserLikes from "@/hooks/useSyncUserLikes.tsx";
@@ -391,7 +391,7 @@ const ViewProfile: React.FC<ViewProfileProps> = (
                                     {/* Where they live, picked from a list. Older profiles that
                                         haven't set it show nothing here rather than where they're from. */}
                                     <p className="content-item__info__title">Stays in</p>
-                                    <p className="content-item__info__text">{countryNameForCode(userData.country_of_residence) ?? 'Not set yet'}</p>
+                                    <p className="content-item__info__text">{residenceLabel(userData.country_of_residence, userData.state_of_residence) ?? 'Not set yet'}</p>
                                 </div>
                                 <div className="content-item__info">
                                     <p className="content-item__info__title">Gender</p>
