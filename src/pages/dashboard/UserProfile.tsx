@@ -28,6 +28,7 @@ import { pressable } from '@/utils/pressable';
 import { buildDefaultFilters } from '@/utils/defaultFilters';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '@/firebase';
+import { readRadiusKm } from '@/utils/units';
 
 const UserProfile = () => {
     // const [activePage, setActivePage] = useState<'user-profile' | 'edit-profile' | 'add-credits' | 'profile-settings' | 'preferences' | 'safety-guide' | 'interests' | 'user-interests' | 'subscription-plans'>('user-profile');
@@ -64,10 +65,10 @@ const UserProfile = () => {
         let data = await getUserProfile("filters", auth?.uid as string) as UserFilters | undefined;
         if (!data && auth?.uid) {
             // Accounts made on the web before onboarding saved this had none, so
-            // Preferences showed "0 mi" and "NIL - NIL". Start them from the same
+            // Preferences showed "0 km" and "NIL - NIL". Start them from the same
             // defaults new accounts get.
             const user = await getUserProfile("users", auth.uid) as User | undefined;
-            data = buildDefaultFilters(user?.meet, user?.distance);
+            data = buildDefaultFilters(user?.meet, readRadiusKm(user));
             await setDoc(doc(db, "filters", auth.uid), data, { merge: true });
         }
         setUserFilters(data)

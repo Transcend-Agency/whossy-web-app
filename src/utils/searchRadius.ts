@@ -1,6 +1,6 @@
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/firebase";
-import { DEFAULT_DISCOVERY_RADIUS_MILES } from "@/constants";
+import { DEFAULT_SEARCH_RADIUS_KM, readRadiusKm } from "@/utils/units";
 import { UserFilters } from "@/types/user";
 
 /**
@@ -19,19 +19,13 @@ export async function fetchUserFilters(uid: string): Promise<UserFilters | null>
 }
 
 /**
- * The Distance Radius in miles.
+ * The Distance Radius in km (see utils/units.ts for how it's saved).
  *
  * The same number is also copied onto the user document at onboarding, but
  * Preferences only updates filters/{uid}, so that copy goes stale the first
- * time someone changes it. `fallbackMiles` (the user document's copy) is
- * only used when filters/{uid} has no radius.
+ * time someone changes it. `me` (the user document) is only used when
+ * filters/{uid} has no radius.
  */
-export function searchRadiusMiles(filters: UserFilters | null, fallbackMiles?: number | null): number {
-	const radius = filters?.distance;
-	if (typeof radius === "number" && radius > 0) return radius;
-	return typeof fallbackMiles === "number" && fallbackMiles > 0 ? fallbackMiles : DEFAULT_DISCOVERY_RADIUS_MILES;
-}
-
-export async function fetchSearchRadiusMiles(uid: string, fallbackMiles?: number | null): Promise<number> {
-	return searchRadiusMiles(await fetchUserFilters(uid), fallbackMiles);
+export function searchRadiusKm(filters: UserFilters | null, me?: { distance_km?: unknown; distance?: unknown } | null): number {
+	return readRadiusKm(filters) ?? readRadiusKm(me) ?? DEFAULT_SEARCH_RADIUS_KM;
 }

@@ -72,7 +72,7 @@ const Login = () => {
                         setAuthProvider('email')
                         setNames({ first_name: user.first_name, last_name: user.last_name })
                         setGender('')
-                        setCountryAndPhoneData({ phone_number: '', country_of_residence: '' })
+                        setCountryAndPhoneData({ phone_number: '', country_of_residence: '', state_of_residence: '' })
                         navigate('/auth/account-setup')
                     } else if (!res.user.emailVerified) {
                         navigate('/auth/email-verification')
@@ -233,7 +233,7 @@ const Login = () => {
                         last_name: user.last_name
                     })
                     setGender('')
-                    setCountryAndPhoneData({ phone_number: '', country_of_residence: '' })
+                    setCountryAndPhoneData({ phone_number: '', country_of_residence: '', state_of_residence: '' })
                     navigate('/auth/account-setup')
                 } else if (!res.user.emailVerified) {
                     navigate('/auth/email-verification')

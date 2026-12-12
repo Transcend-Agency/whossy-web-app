@@ -52,7 +52,7 @@ export const PremiumPlanBenefit: React.FC<PlanBenefitProps> = ({plan}) => {
 
 const premium_benefits = [ 
   {title: 'Swipe and Match', desc: 'Unlimited likes', isAvailable: true, cat: "Likes"},
-  {title: 'Explore Feature', desc: 'Limited Basic Filters (New Members, Popular, In My Area, Online Members)', isAvailable: true, cat: "Experience"},
+  {title: 'Explore Feature', desc: 'Limited Basic Filters (New Members, Online Members)', isAvailable: true, cat: "Experience"},
   {title: 'Chat Initiation', desc: 'Cannot Chat', isAvailable: false, cat: "Chat"},
   {title: 'Advertisements', desc: 'Display Ads', isAvailable: false, cat: "Experience"},
   // {title: 'Rewind (Undo Accidental Swipes)', desc: 'Not Available', isAvailable: false, cat: "Experience"},
@@ -67,7 +67,7 @@ const premium_benefits = [
 // Free plan slide renders with their unavailable marks.
 const free_benefits = [ 
   {title: 'Swipe and Match', desc: 'Unlimited likes', cat: 'Likes'},
-  {title: 'Explore Feature', desc: 'Limited Basic Filters (New Members, Popular, In My Area, Online Members)', cat: 'Experience'},
+  {title: 'Explore Feature', desc: 'Limited Basic Filters (New Members, Online Members)', cat: 'Experience'},
   {title: 'Chat Initiation', desc: 'Can Chat', cat: 'Chat'},
   {title: 'Advertisements', desc: 'No Ads', cat: 'Experience'},
   // {title: 'Rewind (Undo Accidental Swipes)', desc: 'Not Available', cat: 'Experience'},

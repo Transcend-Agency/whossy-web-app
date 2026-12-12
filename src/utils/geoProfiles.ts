@@ -16,8 +16,8 @@ export interface GeoFetchResult {
  *
  * `baseQuery` should already carry any non-geo where() clauses (onboarding
  * completion, gender, etc.) — this appends `orderBy('geohash')` + the bound.
- * Shared by C2's "Popular in my area" (bounded to the user's saved radius,
- * sorted by popularity) and anywhere else that needs a real area query
+ * Used by the swipe deck's nearby pass and Advanced Search's Distance, and
+ * anywhere else that needs a real area query
  * rather than the unbounded fetch most filters use.
  */
 export async function fetchProfilesWithinRadius(

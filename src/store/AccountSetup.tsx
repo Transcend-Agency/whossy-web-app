@@ -8,14 +8,15 @@ type AccountSetupFormStore = {
         last_name: string;
         phone_number: string;
         country_of_residence: string;
+        state_of_residence: string;
         gender: string;
         auth_provider: string;
         email: string;
     };
     updateUserData: (data: Partial<AccountSetupFormStore['userData']>) => void
     setNames: (names: { first_name: string; last_name: string }) => void;
-    getAccountSetupData: () => { last_name: string; first_name: string; country_of_residence: string; phone_number: string; };
-    setCountryAndPhoneData: (data: { country_of_residence: string; phone_number: string }) => void;
+    getAccountSetupData: () => { last_name: string; first_name: string; country_of_residence: string; state_of_residence: string | null; phone_number: string; };
+    setCountryAndPhoneData: (data: { country_of_residence: string; state_of_residence?: string; phone_number: string }) => void;
     setGender: (gender: string) => void;
     setUserId: (uid: string) => void;
     setId: (id: string) => void;
@@ -31,6 +32,7 @@ const useAccountSetupFormStore = create<AccountSetupFormStore>((set, get) => ({
         last_name: '',
         phone_number: '',
         country_of_residence: '',
+        state_of_residence: '',
         gender: '',
         auth_provider: '',
         email: ''
@@ -43,6 +45,7 @@ const useAccountSetupFormStore = create<AccountSetupFormStore>((set, get) => ({
             last_name: userData.last_name,
             phone_number: userData.phone_number,
             country_of_residence: userData.country_of_residence,
+            state_of_residence: userData.state_of_residence || null,
             gender: userData.gender
         }
     },
