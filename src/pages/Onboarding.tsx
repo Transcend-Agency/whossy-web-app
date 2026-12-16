@@ -5,6 +5,7 @@ import RelationshipPreference from "../components/onboarding/RelationshipPrefere
 import WhoDoYouWantToMeet from "../components/onboarding/WhoDoYouWantToMeet";
 import DistanceSearch from "../components/onboarding/DistanceSearch";
 import WhatMakesYouTick from "../components/onboarding/WhatMakesYouTick";
+import MaritalStatus from "../components/onboarding/MaritalStatus";
 import Education from "../components/onboarding/Education";
 import DoYouDrink from "../components/onboarding/DoYouDrink";
 import AreYouASmoker from "./AreYouASmoker";
@@ -53,6 +54,7 @@ const Onboarding = () => {
     "how-old-are-you",
     "distance-search",
     "what-makes-you-tick",
+    "marital-status",
     "is-education-your-thing",
     "do-you-drink",
     "are-you-a-smoker",
@@ -101,6 +103,9 @@ const Onboarding = () => {
         )}
         {pageOrder[currentPage] == "what-makes-you-tick" && (
           <WhatMakesYouTick key={"what-makes-you-tick"} advance={advance} goBack={goBack} />
+        )}
+        {pageOrder[currentPage] == "marital-status" && (
+          <MaritalStatus key={"marital-status"} advance={advance} goBack={goBack} />
         )}
         {pageOrder[currentPage] == "is-education-your-thing" && (
           <Education key={"is-education-your-thing"} advance={advance} goBack={goBack} />

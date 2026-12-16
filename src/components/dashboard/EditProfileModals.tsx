@@ -323,8 +323,7 @@ export const PetsSettingsModal: React.FC<DashboardSettingsModalProps & { userPet
     )
 }
 
-export const MaritalStatusSettingsModal: React.FC<DashboardSettingsModalProps & { userMaritalStatus: number, handleSave: (marital_status: number) => void }> = ({ showing, hideModal, userMaritalStatus, handleSave }) => {
-    const [options] = useState(marital_status)
+export const MaritalStatusSettingsModal: React.FC<DashboardSettingsModalProps & { userMaritalStatus: number, options?: string[], handleSave: (marital_status: number) => void }> = ({ showing, hideModal, userMaritalStatus, options = marital_status, handleSave }) => {
     const [selectedOption, setSelectedOption] = useState(options[userMaritalStatus])
     const [isLoading, setIsLoading] = useState(false);
     useEffect(() => { setSelectedOption(options[userMaritalStatus]) }, [options, userMaritalStatus])

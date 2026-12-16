@@ -767,7 +767,11 @@ const workout = [
 
 // Saved as the position in this list, and the mobile app's MaritalStatus enum
 // has the same order. Only ever add to the end.
-const marital_status = ["Single", "Taken", "Open", "Divorced", "Widowed"];
+const marital_status = ["Single", "Taken", "Open", "Divorced", "Widowed", "Prefer not to say"];
+
+// What you can look for in others: "Prefer not to say" isn't something to
+// search by. It's last, so positions still match the list above.
+const marital_status_search = marital_status.slice(0, -1);
 
 const love_language = [
   "Words of Affirmation",
@@ -1260,6 +1264,7 @@ export {
   smoking,
   workout,
   marital_status,
+  marital_status_search,
   family_goal, preference, formatServerTimeStamps,
   religion, love_language, zodiac, communication_style, education, countries, getTime, getUserDetails, formatTime12Hour, formatDate, checkUserProfileCompletion, formatFirebaseTimestampToTime,
   formatFirebaseTimestampToDate, filterOptions, cmToFeetAndInches, getFormattedDateFromFirebaseDate, kilogramsToPounds, addCommasToNumber,

@@ -6,7 +6,7 @@ import SettingsInterest from "@/components/dashboard/SettingsInterests";
 import SettingsToggleItem from "@/components/dashboard/SettingsToggleItem";
 import AgeFilterSettings from "@/components/dashboard/AgeFilterSettings";
 import SliderBar from "@/components/ui/SliderBar";
-import { communication_style, dietary, drinking, education, family_goal, love_language, marital_status, pets, preference, religion, smoking, workout, zodiac } from "@/constants";
+import { communication_style, dietary, drinking, education, family_goal, love_language, marital_status, marital_status_search, pets, preference, religion, smoking, workout, zodiac } from "@/constants";
 import { updateUserProfile } from "@/hooks/useUser";
 import { useAuthStore } from "@/store/UserId";
 import { User, UserFilters } from "@/types/user";
@@ -68,7 +68,7 @@ const Preferences: React.FC<ProfileSettingsProps> = ({ activePage, closePage, on
             <DrinkingSettingsModal showing={settingsModalShowing === 'drinking'} hideModal={hideModal} userDrink={userFilters?.drink as number} handleSave={(drink) => updateUserPreferences({ drink })} />
             <WorkoutSettingsModal showing={settingsModalShowing === 'workout'} hideModal={hideModal} userWorkout={userFilters?.workout as number} handleSave={(workout) => updateUserPreferences({ workout })} />
             <PetsSettingsModal showing={settingsModalShowing === 'pet'} hideModal={hideModal} userPet={userFilters?.pets as number} handleSave={(pets) => updateUserPreferences({ pets })} />
-            <MaritalStatusSettingsModal showing={settingsModalShowing === 'marital-status'} hideModal={hideModal} userMaritalStatus={userFilters?.marital_status as number} handleSave={(marital_status) => updateUserPreferences({ marital_status })} />
+            <MaritalStatusSettingsModal showing={settingsModalShowing === 'marital-status'} hideModal={hideModal} options={marital_status_search} userMaritalStatus={userFilters?.marital_status as number} handleSave={(marital_status) => updateUserPreferences({ marital_status })} />
             <EducationSettingsModal showing={settingsModalShowing === 'education'} hideModal={hideModal} userEducation={userFilters?.education as number} handleSave={(education) => updateUserPreferences({ education })} />
             <motion.div animate={activePage ? { x: "-100%", opacity: 1 } : { x: 0 }} transition={{ duration: 0.25 }} className="dashboard-layout__main-app__body__secondary-page edit-profile settings-page ">
                 <div className="settings-page__container">
