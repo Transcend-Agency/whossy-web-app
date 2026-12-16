@@ -765,7 +765,9 @@ const workout = [
   "Not at all",
 ];
 
-const marital_status = ["Single", "Taken", "Open"];
+// Saved as the position in this list, and the mobile app's MaritalStatus enum
+// has the same order. Only ever add to the end.
+const marital_status = ["Single", "Taken", "Open", "Divorced", "Widowed"];
 
 const love_language = [
   "Words of Affirmation",
