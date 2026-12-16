@@ -8,13 +8,13 @@ import Modal from "@/components/ui/Modal";
 import ActionButton from "@/components/ui/ActionButton";
 import StateSelect from "@/components/ui/StateSelect";
 import { countryHasStates, isResidenceComplete, onlyStateOf } from "@/utils/residence";
-import { RESIDENCE_PROMPT_SNOOZE_MS, residencePromptKey, shouldPromptForResidence } from "@/utils/residencePrompt";
+import { mustAddResidence } from "@/utils/residencePrompt";
 import { notifyError } from "@/utils/notifyError";
 
 /**
  * Asks people who signed up before states were added (or never set where
- * they live) for their state and, if missing, their country. "Later" holds it
- * back for a few days. Never shown once where they live is complete.
+ * they live) for their state and, if missing, their country. It can't be
+ * closed without answering. Never shown once where they live is complete.
  */
 const ResidencePrompt: FC = () => {
 	const { auth } = useAuthStore();
@@ -32,9 +32,7 @@ const ResidencePrompt: FC = () => {
 			.then((snap) => {
 				if (cancelled || !snap.exists()) return;
 				const me = snap.data();
-				const raw = localStorage.getItem(residencePromptKey(uid));
-				const snoozedUntil = raw && !Number.isNaN(Number(raw)) ? Number(raw) : null;
-				if (!shouldPromptForResidence(me, snoozedUntil)) return;
+				if (!mustAddResidence(me)) return;
 				const c = typeof me.country_of_residence === "string" ? me.country_of_residence : "";
 				setHadCountry(!!c);
 				setCountry(c);
@@ -44,11 +42,6 @@ const ResidencePrompt: FC = () => {
 			.catch((e) => console.error("Couldn't check where you live:", e));
 		return () => { cancelled = true };
 	}, [uid]);
-
-	const later = () => {
-		if (uid) localStorage.setItem(residencePromptKey(uid), String(Date.now() + RESIDENCE_PROMPT_SNOOZE_MS));
-		setShow(false);
-	};
 
 	const save = async () => {
 		if (!uid || !isResidenceComplete(country, state)) return;
@@ -69,7 +62,7 @@ const ResidencePrompt: FC = () => {
 	return (
 		<AnimatePresence>
 			{show && (
-				<Modal key="residence-prompt" onClose={later}>
+				<Modal key="residence-prompt">
 					<div role="dialog" aria-labelledby="residence-prompt-title"
 						className="bg-white rounded-[1.6rem] p-[2.4rem] w-[min(40rem,calc(100vw-4rem))] flex flex-col gap-[1.2rem] shadow-xl">
 						<h2 id="residence-prompt-title" className="text-[2rem] font-bold text-[#121212] text-center">Where do you live?</h2>
@@ -82,10 +75,7 @@ const ResidencePrompt: FC = () => {
 							{countries.map((c) => <option key={c.code} value={c.code}>{c.flag}  {c.name}</option>)}
 						</select>
 						<StateSelect countryCode={country} value={state} onChange={setState} />
-						<div className="flex flex-col gap-[0.8rem] mt-[0.8rem]">
-							<ActionButton loading={saving} disabled={!isResidenceComplete(country, state)} onClick={save} className="w-full">Save</ActionButton>
-							<ActionButton variant="ghost" onClick={later} disabled={saving} className="w-full !text-[#121212]">Later</ActionButton>
-						</div>
+						<ActionButton loading={saving} disabled={!isResidenceComplete(country, state)} onClick={save} className="w-full mt-[0.8rem]">Save</ActionButton>
 					</div>
 				</Modal>
 			)}

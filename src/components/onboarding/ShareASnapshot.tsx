@@ -49,6 +49,8 @@ const ShareASnapshot: FC<OnboardingProps> = ({ advance, goBack }) => {
                 drink: data["drinking-preference"],
                 education: data.education,
                 interests: data.interests,
+                // Missing from drafts saved before this question was added.
+                marital_status: data["marital-status"] ?? null,
                 meet: data["gender-preference"],
                 pets: data.pets,
                 photos: Object.values(photos).filter(value => Boolean(value)),
