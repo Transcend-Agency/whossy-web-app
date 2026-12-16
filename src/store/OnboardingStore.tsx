@@ -8,6 +8,7 @@ interface OnboardingData {
   "date-of-birth"?: Timestamp | Date | null | string;
   "distance-search"?: number;
   interests?: string[];
+  "marital-status"?: number | null;
   education?: number | null;
   "drinking-preference"?: number | null;
   "smoking-preference"?: number | null;
@@ -33,6 +34,7 @@ const initialState = {
     "date-of-birth": null,
     "distance-search": 80,
     interests: [],
+    "marital-status": null,
     education: null,
     "drinking-preference": null,
     "smoking-preference": null,
