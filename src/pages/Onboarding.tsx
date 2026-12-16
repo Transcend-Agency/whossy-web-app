@@ -1,5 +1,6 @@
 // import { AnimatePresence } from "framer-motion";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { doc, getDoc } from "firebase/firestore";
 import RelationshipPreference from "../components/onboarding/RelationshipPreference";
 import WhoDoYouWantToMeet from "../components/onboarding/WhoDoYouWantToMeet";
 import DistanceSearch from "../components/onboarding/DistanceSearch";
@@ -15,9 +16,37 @@ import { AnimatePresence } from "framer-motion";
 import ProgressBarItem from "../components/onboarding/ProgressBarItem";
 import {GetPhotoVerified} from "@/components/onboarding/GetPhotoVerified.tsx";
 import {TakeASelfie} from "@/components/onboarding/TakeASelfie.tsx";
+import WhereDoYouLive from "@/components/onboarding/WhereDoYouLive";
+import { db } from "@/firebase";
+import { useAuthStore } from "@/store/UserId";
+import { isResidenceComplete } from "@/utils/residence";
 
 const Onboarding = () => {
   const [currentPage, setCurrentPage] = useState(0);
+  const uid = useAuthStore((state) => state.auth?.uid);
+  // Country and state are required. Sign-up asks for both, but an account made
+  // before it did can still reach onboarding without them.
+  const [residence, setResidence] = useState<"checking" | "missing" | "done">("checking");
+  const [savedCountry, setSavedCountry] = useState("");
+
+  useEffect(() => {
+    if (!uid) return;
+    let cancelled = false;
+    getDoc(doc(db, "users", uid))
+      .then((snap) => {
+        if (cancelled) return;
+        const me = snap.data();
+        setSavedCountry(me?.country_of_residence ?? "");
+        setResidence(isResidenceComplete(me?.country_of_residence, me?.state_of_residence) ? "done" : "missing");
+      })
+      .catch((e) => {
+        console.error("Couldn't check where you live:", e);
+        // Asking twice is better than letting someone through without it.
+        if (!cancelled) setResidence("missing");
+      });
+    return () => { cancelled = true };
+  }, [uid]);
+
   const pageOrder = [
     "relationship-preferences",
     "who-do-you-want-to-meet",
@@ -55,7 +84,10 @@ const Onboarding = () => {
       </div>
 
       <AnimatePresence mode="wait">
-        {pageOrder[currentPage] == "relationship-preferences" && (
+        {residence === "missing" && uid && (
+          <WhereDoYouLive key="where-do-you-live" uid={uid} initialCountry={savedCountry} onSaved={() => setResidence("done")} />
+        )}
+        {residence === "done" && pageOrder[currentPage] == "relationship-preferences" && (
           <RelationshipPreference key={"relationship-preferences"} advance={advance} />
         )}
         {pageOrder[currentPage] == "who-do-you-want-to-meet" && (
