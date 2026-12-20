@@ -213,6 +213,7 @@ const Login = () => {
                     first_name: firstName,
                     last_name: lastName,
                     auth_provider: "google",
+                    signup_platform: "web",
                     email: res.user.email,
                     has_completed_account_creation: false,
                     has_completed_onboarding: false,

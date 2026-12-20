@@ -138,12 +138,12 @@ test("R3: a new account cannot be created already carrying server-owned state", 
 test("signup: web and mobile account creation shapes are accepted", async () => {
   // web CreateAccount.tsx
   await assertSucceeds(setDoc(doc(as("web1"), "users/web1"), {
-    uid: "web1", auth_provider: "local", email: "w@example.test", first_name: "", last_name: "",
+    uid: "web1", auth_provider: "local", signup_platform: "web", email: "w@example.test", first_name: "", last_name: "",
     is_approved: false, created_at: "2026-10-06", has_completed_account_creation: false, has_completed_onboarding: false,
   }));
   // mobile setBaseData (AppUser.toJson)
   await assertSucceeds(setDoc(doc(as("mob1"), "users/mob1"), {
-    uid: "mob1", email: "m@example.test", auth_provider: "apple",
+    uid: "mob1", email: "m@example.test", auth_provider: "apple", signup_platform: "ios",
     has_completed_account_creation: false, has_completed_onboarding: false,
     is_approved: false, is_banned: false, is_premium: false, credit_balance: 0,
     user_settings: { online_status: true }, blockedIds: [], face_verification: { retake_photo: false },
