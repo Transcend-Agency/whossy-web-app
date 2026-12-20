@@ -13,6 +13,8 @@ import * as admin from "firebase-admin";
 import { Timestamp } from "firebase-admin/firestore";
 import { sendPush } from "./push";
 import { participantsOf } from "./chatId";
+import { queueEmailSafely } from "./email";
+import { countLikeForDigest } from "./emailSchedule";
 
 // Lazy — see the comment in verification.ts. Timestamp is imported directly
 // (not via admin.firestore.Timestamp) since that namespaced static wasn't
@@ -79,6 +81,10 @@ export const notifyOnNewLike = onDocumentCreated("likes/{likeId}", async (event)
       : "Someone's interested in you! Check out who it is on the app.";
 
   await sendPush(likedId, "New Like 💛", pushBody, { type: "like", likerId });
+
+  // Likes are emailed only as a weekly count (emailSchedule.ts), so they
+  // never crowd out the time-sensitive chat emails.
+  await countLikeForDigest(likedId).catch((err) => logger.warn(`Could not count like for ${likedId}`, err));
 });
 
 /** New match → notifies both participants, each sees the other's name/photo. */
@@ -122,6 +128,12 @@ export const notifyOnNewMatch = onDocumentCreated("matches/{matchId}", async (ev
       type: "match",
       partnerId: user1_id,
     }),
+  ]);
+
+  const matchId = event.params.matchId;
+  await Promise.all([
+    queueEmailSafely(`new_match_${matchId}_${user1_id}`, { uid: user1_id, type: "new_match", other_uid: user2_id, match_id: matchId }),
+    queueEmailSafely(`new_match_${matchId}_${user2_id}`, { uid: user2_id, type: "new_match", other_uid: user1_id, match_id: matchId }),
   ]);
 });
 
