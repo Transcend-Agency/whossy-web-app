@@ -64,6 +64,9 @@ async function purgeUserData(uid: string, { profileAlreadyDeleted = false } = {}
     firestore.collection("advancedSearchPreferences").doc(uid).delete(),
     firestore.collection("deletePicQueue").doc(uid).delete(),
     firestore.collection("signupNotifications").doc(uid).delete(),
+    firestore.collection("emailPrefs").doc(uid).delete(),
+    deleteQuery(firestore.collection("emailOutbox").where("uid", "==", uid)),
+    deleteQuery(firestore.collection("likesDigest").where("uid", "==", uid)),
   ]);
 
   const userRef = firestore.collection("users").doc(uid);

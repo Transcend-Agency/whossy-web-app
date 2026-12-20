@@ -137,16 +137,21 @@ export async function notifyContactMessage(ref: DocumentReference, send: Mailer,
   }
 }
 
-export function smtpMailer(password: string, fromName = "Whossy contact form"): Mailer {
-  const transport = nodemailer.createTransport({
+/** A connection to the whossy.com mail server, logged in as `user`. */
+export function smtpTransport(user: string, password: string) {
+  return nodemailer.createTransport({
     host: SMTP_HOST,
     port: SMTP_PORT,
     secure: true,
-    auth: { user: SUPPORT_EMAIL, pass: password },
+    auth: { user, pass: password },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 20_000,
   });
+}
+
+export function smtpMailer(password: string, fromName = "Whossy contact form"): Mailer {
+  const transport = smtpTransport(SUPPORT_EMAIL, password);
   return async (email) => {
     await transport.sendMail({
       from: { name: fromName, address: SUPPORT_EMAIL },

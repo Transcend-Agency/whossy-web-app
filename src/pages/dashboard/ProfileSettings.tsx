@@ -24,6 +24,7 @@ interface ProfileSettingsProps {
         public_search?: boolean;
         read_receipts?: boolean;
         online_status?: boolean;
+        email_notifications?: boolean;
     }
     prefetchUserData: () => void;
     userShouldRetakePhoto: boolean;
@@ -46,16 +47,12 @@ const ProfileSettings: FC<ProfileSettingsProps> = ({ activePage, closePage, user
         });
 
         try {
-            // Most accounts have no incoming_messages setting, so it arrives
-            // here as undefined, which Firestore refuses to write.
-            const updatedSettings = Object.fromEntries(
-                Object.entries({ ...profileSettings, [settingName]: value }).filter(([, v]) => v !== undefined)
-            );
-            // Only user_settings: `currentUser` is a login-time snapshot, and
-            // writing it back reverts server-managed fields like credit_balance.
+            // Only the one setting. Writing the whole user_settings map from
+            // this screen's copy would undo a change made elsewhere since it
+            // loaded (the phone app, or the unsubscribe link in an email).
             await updateUserProfile("users", user?.uid as string, prefetchUserData, {
-                user_settings: updatedSettings,
-            });
+                [`user_settings.${settingName}`]: value,
+            } as Parameters<typeof updateUserProfile>[3]);
         } catch (err) {
             toast.error("Error updating setting");
             console.error("Error updating setting:", err);
@@ -189,6 +186,15 @@ const ProfileSettings: FC<ProfileSettingsProps> = ({ activePage, closePage, user
                             });
                             updateUserSetting('online_status', updatedValue);
                         }} isPremium={!currentUser?.is_premium as boolean} />
+
+                        <SettingsToggleItem title="Email notifications" subtext="Emails when someone starts a chat with you, replies, or matches with you, plus a weekly summary of your likes." isActive={profileSettings.email_notifications !== false} onButtonToggle={() => {
+                            const updatedValue = profileSettings.email_notifications === false;
+                            setProfileSettings({
+                                ...profileSettings,
+                                email_notifications: updatedValue,
+                            });
+                            updateUserSetting('email_notifications', updatedValue);
+                        }} />
 
                     </div>
 

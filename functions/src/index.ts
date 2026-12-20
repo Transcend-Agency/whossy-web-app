@@ -24,6 +24,8 @@ import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { sendPush } from "./push";
 import { participantsOf } from "./chatId";
+import { queueEmailSafely } from "./email";
+import { queueHoldExpiredEmails } from "./emailSchedule";
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -47,6 +49,8 @@ export { incrementPopularityOnLike, prunePopularityScores } from "./popularity";
 export { notifyOnContactMessage } from "./contact";
 export { indexUserSearchName, searchUsers } from "./search";
 export { notifyAdminOnSignup } from "./signup";
+export { sendQueuedEmail, emailPreferences } from "./email";
+export { runEmailSchedule, queueWeeklyLikesDigest } from "./emailSchedule";
 export {
   createTransaction,
   verifyTransaction,
@@ -256,7 +260,7 @@ export const onMessageCreated = onDocumentCreated(
         },
         { merge: true }
       );
-      return { initiatorId, captured: chat.credit_held === true };
+      return { initiatorId, captured: chat.credit_held === true, connectedMs: now.toMillis() };
     });
 
     if (result) {
@@ -268,6 +272,14 @@ export const onMessageCreated = onDocumentCreated(
         "You're connected 🎉",
         "They replied — chat free for the next 48 hours!"
       );
+      await queueEmailSafely(`chat_connected_${chatId}_${result.connectedMs}`, {
+        uid: result.initiatorId,
+        type: "chat_connected",
+        other_uid: senderId,
+        chat_id: chatId,
+        cycle: result.connectedMs,
+        credit_held: result.captured,
+      });
     }
   }
 );
@@ -294,7 +306,7 @@ export const releaseExpiredHolds = onSchedule("every 15 minutes", async () => {
 
   for (const docSnap of expired.docs) {
     try {
-      const refunded = await db.runTransaction(async (tx) => {
+      const released = await db.runTransaction(async (tx) => {
         const chatSnap = await tx.get(docSnap.ref);
         const chat = (chatSnap.data() ?? {}) as ChatCreditFields;
 
@@ -309,6 +321,8 @@ export const releaseExpiredHolds = onSchedule("every 15 minutes", async () => {
         }
 
         const initiatorId = chat.initiator_id ?? null;
+        const holdMs = chat.hold_placed_at.toMillis();
+        const creditHeld = chat.credit_held === true;
         if (chat.credit_held === true && initiatorId) {
           const initiatorRef = db.collection("users").doc(initiatorId);
           const initiatorSnap = await tx.get(initiatorRef);
@@ -326,12 +340,13 @@ export const releaseExpiredHolds = onSchedule("every 15 minutes", async () => {
           },
           { merge: true }
         );
-        return initiatorId;
+        return initiatorId ? { initiatorId, holdMs, creditHeld } : null;
       });
 
-      if (refunded) {
+      if (released) {
+        await queueHoldExpiredEmails(docSnap.id, released.initiatorId, released.creditHeld, released.holdMs);
         await sendPush(
-          refunded,
+          released.initiatorId,
           "Your credit has been returned",
           "They didn't reply within 48 hours, so nothing was charged."
         );
