@@ -1,0 +1,695 @@
+/**
+ * Whossy Cloud Functions — notification emails to members.
+ *
+ * Push alerts get buried, and the reply-gated credit system only earns when a
+ * recipient replies inside 48 hours, so the time-sensitive moments of a chat
+ * also go out by email: the invitation, the 12-hours-left warning, "they
+ * replied", the chat window closing, the refund, the missed chat. Matches and
+ * a weekly likes digest go out too.
+ *
+ * Mail goes through the whossy.com mail server (cPanel/Exim, same as the
+ * contact form) logged in as notifications@whossy.com. Its password is the
+ * NOTIFICATIONS_SMTP_PASSWORD secret:
+ *   firebase functions:secrets:set NOTIFICATIONS_SMTP_PASSWORD
+ *
+ * Every email is a document in emailOutbox/{id}. The id names the event
+ * (type + chat + cycle), so the same email can only ever be queued once, no
+ * matter how many times a trigger or the sweep runs. Urgent emails are sent
+ * as soon as they are queued; the weekly digest is sent by the sweep a little
+ * at a time. Both respect an hourly cap, because the host limits how much a
+ * shared server may send: an email over the cap stays queued for the next
+ * sweep. Just before sending, each email is checked again (still relevant,
+ * recipient still wants emails, nobody blocked anybody), so a late email is
+ * dropped rather than sent wrong.
+ *
+ * Members turn emails off in Settings (users/{uid}.user_settings
+ * .email_notifications = false) or with the link at the bottom of every
+ * email, which works without signing in.
+ *
+ * None of these collections match a rule in firestore.rules, so no client can
+ * read or write them.
+ */
+
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
+import { onRequest } from "firebase-functions/v2/https";
+import { defineSecret } from "firebase-functions/params";
+import { logger } from "firebase-functions/v2";
+import * as admin from "firebase-admin";
+import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { SUPPORT_EMAIL, escapeHtml, headerSafe, smtpTransport } from "./contact";
+
+export const NOTIFICATIONS_SMTP_PASSWORD = defineSecret("NOTIFICATIONS_SMTP_PASSWORD");
+export const NOTIFICATIONS_EMAIL = "notifications@whossy.com";
+
+/**
+ * Most emails sent in one hour (UTC clock hour), all types together. Kept
+ * under the host's limit, which also has to cover the support mailbox.
+ * Raise it once the host confirms a higher one.
+ */
+export const HOURLY_EMAIL_CAP = 80;
+/** The digest only sends while the hour's total is below this, so it
+ *  always leaves room for the urgent emails. */
+export const DIGEST_HOURLY_CAP = 40;
+/** A failed send is retried by the sweep this many times in all. */
+export const MAX_ATTEMPTS = 3;
+/** After the server refuses the login, all sending stops this long, so the
+ *  host's brute-force protection (cPHulk) does not lock the mailbox. */
+export const AUTH_FAILURE_PAUSE_MS = 60 * 60 * 1000;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+const db = () => admin.firestore();
+const outbox = () => db().collection("emailOutbox");
+
+export type EmailType =
+  | "chat_invite"
+  | "chat_expiring"
+  | "chat_connected"
+  | "chat_window_ending"
+  | "credit_refunded"
+  | "missed_connection"
+  | "new_match"
+  | "likes_digest";
+
+/** After this long in the queue an email is out of date and is dropped. */
+const MAX_AGE_MS: Record<EmailType, number> = {
+  chat_invite: 24 * HOUR_MS,
+  chat_expiring: 10 * HOUR_MS,
+  chat_connected: 24 * HOUR_MS,
+  chat_window_ending: 7 * HOUR_MS,
+  credit_refunded: 72 * HOUR_MS,
+  missed_connection: 72 * HOUR_MS,
+  new_match: 72 * HOUR_MS,
+  likes_digest: 72 * HOUR_MS,
+};
+
+export type Priority = "urgent" | "digest";
+
+export type EmailRequest = {
+  uid: string;
+  type: EmailType;
+  priority?: Priority;
+  /** The other member the email is about. */
+  other_uid?: string;
+  chat_id?: string;
+  match_id?: string;
+  /** Millis that identify the chat cycle or window the email is about. */
+  cycle?: number;
+  /** Whether a credit was held for the chat cycle. */
+  credit_held?: boolean;
+  like_count?: number;
+};
+
+export type OutgoingEmail = {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  unsubscribeUrl: string;
+};
+export type Mailer = (email: OutgoingEmail) => Promise<void>;
+
+export type DeliverDeps = {
+  send: Mailer;
+  /** The address to email a member at, or null. Tests pass a fake. */
+  lookupEmail?: (uid: string, userData: Record<string, unknown>) => Promise<string | null>;
+  now?: Date;
+};
+
+export type DeliverResult = "sent" | "skipped" | "deferred" | "retry" | "failed" | "not_queued";
+
+/**
+ * Queues an email once. Returns false when an email with this id was
+ * already queued (or sent), which is how repeats are prevented.
+ */
+export async function queueEmail(id: string, request: EmailRequest, now = new Date()): Promise<boolean> {
+  const fields = Object.fromEntries(Object.entries(request).filter(([, v]) => v !== undefined));
+  try {
+    await outbox()
+      .doc(id)
+      .create({
+        priority: "urgent",
+        ...fields,
+        status: "queued",
+        attempts: 0,
+        created_at: Timestamp.fromDate(now),
+      });
+    return true;
+  } catch (err) {
+    if ((err as { code?: number }).code === 6) return false; // ALREADY_EXISTS
+    throw err;
+  }
+}
+
+/** Never lets an email problem break the action that asked for it. */
+export async function queueEmailSafely(id: string, request: EmailRequest, now = new Date()): Promise<void> {
+  try {
+    await queueEmail(id, request, now);
+  } catch (err) {
+    logger.error("email: could not queue", { id, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+// ---- who to send to ---------------------------------------------------------
+
+type Data = Record<string, unknown>;
+
+/** The sign-in email first (it is verified for Google and Apple, and is what
+ *  the member logs in with); the profile's email for phone sign-ins. */
+async function defaultLookupEmail(uid: string, userData: Data): Promise<string | null> {
+  try {
+    const user = await admin.auth().getUser(uid);
+    if (user.email) return user.email;
+  } catch {
+    // No login record: fall through to the profile.
+  }
+  const email = typeof userData.email === "string" ? userData.email.trim() : "";
+  return email || null;
+}
+
+const PLAIN_ADDRESS = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+
+export function wantsEmails(userData: Data): boolean {
+  const settings = userData.user_settings as Data | undefined;
+  return settings?.email_notifications !== false;
+}
+
+const blocks = (a: Data, otherUid: string) => ((a.blockedIds as string[] | undefined) ?? []).includes(otherUid);
+
+function firstName(userData: Data | undefined): string {
+  const name = typeof userData?.first_name === "string" ? userData.first_name : "";
+  return headerSafe(name, 40) || "Someone";
+}
+
+function photoOf(userData: Data | undefined): string | null {
+  const photo = ((userData?.photos as unknown[] | undefined) ?? [])[0];
+  return typeof photo === "string" && photo.startsWith("https://") ? photo : null;
+}
+
+const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : null);
+
+const hoursLeft = (untilMs: number, nowMs: number) => Math.max(1, Math.round((untilMs - nowMs) / HOUR_MS));
+
+// ---- links ------------------------------------------------------------------
+
+function appUrl(path: string): string {
+  const base = (process.env.APP_FRONTEND_URL || "https://whossy.com").replace(/\/+$/, "");
+  return `${base}${path}`;
+}
+
+export function unsubscribeUrl(uid: string, token: string): string {
+  const project = process.env.GCLOUD_PROJECT || "whossy-app";
+  const base = process.env.EMAIL_PREFERENCES_URL || `https://us-central1-${project}.cloudfunctions.net/emailPreferences`;
+  return `${base}?u=${encodeURIComponent(uid)}&t=${encodeURIComponent(token)}`;
+}
+
+/** The secret in each member's unsubscribe link, made the first time they
+ *  are emailed. */
+async function unsubscribeToken(uid: string): Promise<string> {
+  const ref = db().collection("emailPrefs").doc(uid);
+  return db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.get("token");
+    if (typeof existing === "string" && existing) return existing;
+    const token = randomBytes(24).toString("hex");
+    tx.set(ref, { token, created_at: FieldValue.serverTimestamp() }, { merge: true });
+    return token;
+  });
+}
+
+// ---- what each email says ------------------------------------------------------
+
+export type EmailContent = {
+  subject: string;
+  heading: string;
+  /** Paragraphs, plain text (escaped when put in the HTML). */
+  paragraphs: string[];
+  photo?: string | null;
+  photoAlt?: string;
+  button: { label: string; url: string };
+};
+
+type Context = {
+  request: EmailRequest;
+  me: Data;
+  other?: Data;
+  chat?: Data;
+  nowMs: number;
+};
+
+const CREDIT_REPLY_COST = (name: string, me: Data) =>
+  me.is_premium === true ? "" : ` After that, the window closes and messaging ${name} will cost you 1 credit.`;
+
+export function composeEmail({ request, me, other, chat, nowMs }: Context): EmailContent {
+  const name = firstName(other);
+  const photo = photoOf(other);
+  const chatButton = (label: string) => ({ label, url: appUrl("/dashboard/chat") });
+
+  switch (request.type) {
+    case "chat_invite": {
+      const deadline = (request.cycle ?? nowMs) + 48 * HOUR_MS;
+      const opener = request.credit_held
+        ? `${name} used a credit to start a chat with you on Whossy.`
+        : `${name} started a chat with you on Whossy.`;
+      return {
+        subject: `${name} started a chat with you`,
+        heading: `${name} wants to chat`,
+        paragraphs: [
+          opener,
+          `Replying is free for the next ${hoursLeft(deadline, nowMs)} hours.${CREDIT_REPLY_COST(name, me)}`,
+        ],
+        photo,
+        photoAlt: name,
+        button: chatButton("Reply now"),
+      };
+    }
+    case "chat_expiring": {
+      const deadline = (request.cycle ?? nowMs) + 48 * HOUR_MS;
+      const left = hoursLeft(deadline, nowMs);
+      return {
+        subject: `${left} hours left to reply to ${name} for free`,
+        heading: "Your free reply window is closing",
+        paragraphs: [
+          `${name} is still waiting to hear from you.`,
+          `You have about ${left} hours left to reply for free.${CREDIT_REPLY_COST(name, me)}`,
+        ],
+        photo,
+        photoAlt: name,
+        button: chatButton("Reply now"),
+      };
+    }
+    case "chat_connected": {
+      const expiresMs = millis(chat?.expiration_time) ?? (request.cycle ?? nowMs) + 48 * HOUR_MS;
+      return {
+        subject: `${name} replied! Your chat is live`,
+        heading: "You're connected",
+        paragraphs: [
+          request.credit_held
+            ? `${name} replied to your message, so your credit has been used and your 48 hour chat has started.`
+            : `${name} replied to your message, and your 48 hour chat has started.`,
+          `You can both chat freely for the next ${hoursLeft(expiresMs, nowMs)} hours. Don't keep ${name} waiting.`,
+        ],
+        photo,
+        photoAlt: name,
+        button: chatButton("Open chat"),
+      };
+    }
+    case "chat_window_ending": {
+      const left = hoursLeft(request.cycle ?? nowMs, nowMs);
+      return {
+        subject: `About ${left} hours left in your chat with ${name}`,
+        heading: "Your chat closes soon",
+        paragraphs: [
+          `Your 48 hour chat with ${name} closes in about ${left} hours, so make the most of it.`,
+          me.is_premium === true
+            ? `When it closes, you can start it again for free with Premium.`
+            : `When it closes, starting it again costs 1 credit.`,
+        ],
+        photo,
+        photoAlt: name,
+        button: chatButton("Keep chatting"),
+      };
+    }
+    case "credit_refunded":
+      return {
+        subject: "Your credit is back",
+        heading: "We've returned your credit",
+        paragraphs: [
+          `${name} didn't reply within 48 hours, so the credit you used to start that chat is back in your balance. You weren't charged.`,
+          "Why not use it to start a chat with someone new?",
+        ],
+        button: { label: "Find someone new", url: appUrl("/dashboard/explore") },
+      };
+    case "missed_connection":
+      return {
+        subject: `You missed ${name}'s message`,
+        heading: `${name} reached out to you`,
+        paragraphs: [
+          `${name} started a chat with you, but the 48 hours to reply for free have ended.`,
+          me.is_premium === true
+            ? `With Premium you can still message ${name} for free.`
+            : `You can still message ${name} for 1 credit.`,
+        ],
+        photo,
+        photoAlt: name,
+        button: chatButton(`Message ${name}`),
+      };
+    case "new_match":
+      return {
+        subject: `It's a match! You and ${name} like each other`,
+        heading: "It's a match!",
+        paragraphs: [`You and ${name} liked each other on Whossy.`, "Say hi before the moment passes."],
+        photo,
+        photoAlt: name,
+        button: { label: "Say hi", url: appUrl("/dashboard/matches") },
+      };
+    case "likes_digest": {
+      const n = Math.max(1, request.like_count ?? 1);
+      return {
+        subject: n === 1 ? "Someone liked you this week" : `${n} people liked you this week`,
+        heading: n === 1 ? "You got a new like" : `You got ${n} new likes`,
+        paragraphs: [
+          n === 1
+            ? "Someone liked your profile on Whossy this week."
+            : `${n} people liked your profile on Whossy this week.`,
+          "Open Whossy to see who's interested.",
+        ],
+        button: { label: "See your likes", url: appUrl("/dashboard/matches") },
+      };
+    }
+  }
+}
+
+/** Plain text and HTML for an email, with the unsubscribe footer. */
+export function renderEmail(content: EmailContent, unsubscribe: string): { text: string; html: string } {
+  const footer =
+    "You're getting this because you have a Whossy account. You can turn these emails off in Settings, or with this link:";
+
+  const text = [
+    content.heading,
+    "",
+    ...content.paragraphs.flatMap((p) => [p, ""]),
+    `${content.button.label}: ${content.button.url}`,
+    "",
+    "--",
+    footer,
+    unsubscribe,
+  ].join("\n");
+
+  const photo = content.photo
+    ? `<tr><td align="center" style="padding:0 0 20px"><img src="${escapeHtml(content.photo)}" alt="${escapeHtml(
+        content.photoAlt ?? ""
+      )}" width="120" height="120" style="display:block;width:120px;height:120px;border-radius:60px;object-fit:cover;border:0"></td></tr>`
+    : "";
+  const paragraphs = content.paragraphs
+    .map((p) => `<p style="margin:0 0 14px;font-size:16px;line-height:1.5;color:#3C3C43">${escapeHtml(p)}</p>`)
+    .join("");
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(
+    content.subject
+  )}</title></head>
+<body style="margin:0;padding:0;background:#F6F6F6">
+<span style="display:none;max-height:0;overflow:hidden">${escapeHtml(content.paragraphs[0] ?? "")}</span>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F6F6F6"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#FFFFFF;border-radius:16px;font-family:Arial,Helvetica,sans-serif">
+<tr><td align="center" style="padding:28px 24px 8px;font-size:26px;font-weight:bold;color:#F0174B;letter-spacing:0.5px">Whossy</td></tr>
+<tr><td style="padding:16px 28px 8px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+${photo}
+<tr><td align="center" style="padding:0 0 16px;font-size:22px;font-weight:bold;color:#111111">${escapeHtml(content.heading)}</td></tr>
+<tr><td align="center">${paragraphs}</td></tr>
+<tr><td align="center" style="padding:10px 0 28px"><a href="${escapeHtml(
+    content.button.url
+  )}" style="display:inline-block;background:#F0174B;background-image:linear-gradient(to bottom,#FF5C00,#F0174B);color:#FFFFFF;text-decoration:none;font-size:16px;font-weight:bold;padding:14px 32px;border-radius:999px">${escapeHtml(
+    content.button.label
+  )}</a></td></tr>
+</table></td></tr>
+</table>
+<p style="max-width:480px;margin:16px auto 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#8A8A8E;text-align:center">${escapeHtml(
+    "You're getting this because you have a Whossy account. You can turn these emails off in Settings, or "
+  )}<a href="${escapeHtml(unsubscribe)}" style="color:#8A8A8E">unsubscribe here</a>.</p>
+</td></tr></table>
+</body></html>`;
+
+  return { text, html };
+}
+
+// ---- deciding whether an email still makes sense ------------------------------------
+
+type Prepared = { skip: string } | { content: EmailContent; to: string };
+
+async function prepare(request: EmailRequest, createdMs: number, deps: DeliverDeps, nowMs: number): Promise<Prepared> {
+  if (nowMs - createdMs > MAX_AGE_MS[request.type]) return { skip: "stale" };
+
+  const meSnap = await db().collection("users").doc(request.uid).get();
+  const me = meSnap.data();
+  if (!me) return { skip: "no_account" };
+  if (me.is_banned === true) return { skip: "banned" };
+  if (!wantsEmails(me)) return { skip: "opted_out" };
+
+  let other: Data | undefined;
+  if (request.other_uid) {
+    other = (await db().collection("users").doc(request.other_uid).get()).data();
+    if (!other) return { skip: "other_gone" };
+    if (other.is_banned === true) return { skip: "other_banned" };
+    if (blocks(me, request.other_uid) || blocks(other, request.uid)) return { skip: "blocked" };
+  }
+
+  let chat: Data | undefined;
+  if (request.chat_id) {
+    chat = (await db().collection("chats").doc(request.chat_id).get()).data() ?? {};
+    const status = chat.credit_status;
+    switch (request.type) {
+      case "chat_invite":
+      case "chat_expiring":
+        if (status !== "pending" || millis(chat.hold_placed_at) !== request.cycle || chat.initiator_id !== request.other_uid) {
+          return { skip: "already_answered" };
+        }
+        break;
+      case "chat_connected": {
+        const expires = millis(chat.expiration_time);
+        if (status !== "connected" || millis(chat.connected_at) !== request.cycle || expires === null || expires <= nowMs) {
+          return { skip: "window_changed" };
+        }
+        break;
+      }
+      case "chat_window_ending":
+        if (status !== "connected" || millis(chat.expiration_time) !== request.cycle || (request.cycle ?? 0) <= nowMs + HOUR_MS / 2) {
+          return { skip: "window_changed" };
+        }
+        break;
+      case "missed_connection":
+        // They have since started a chat themselves, or replied: nothing missed.
+        if (status === "pending" || status === "connected") return { skip: "chat_moved_on" };
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (request.type === "new_match" && request.match_id) {
+    const match = await db().collection("matches").doc(request.match_id).get();
+    if (!match.exists) return { skip: "unmatched" };
+  }
+
+  const to = await (deps.lookupEmail ?? defaultLookupEmail)(request.uid, me);
+  if (!to || !PLAIN_ADDRESS.test(to)) return { skip: "no_email" };
+
+  return { content: composeEmail({ request, me, other, chat, nowMs }), to };
+}
+
+// ---- sending ----------------------------------------------------------------------
+
+const hourKey = (d: Date) => d.toISOString().slice(0, 13);
+const controlRef = () => db().collection("emailControl").doc("smtp");
+
+function looksLikeLoginFailure(err: unknown): boolean {
+  const e = err as { code?: string; responseCode?: number; message?: string };
+  return e?.code === "EAUTH" || e?.responseCode === 535 || /\b535\b|authentication/i.test(e?.message ?? "");
+}
+
+/**
+ * Sends one queued email if it is still wanted and the hour has room. Safe to
+ * call twice for the same email: only one call gets to send it.
+ */
+export async function deliverEmail(ref: DocumentReference, deps: DeliverDeps): Promise<DeliverResult> {
+  const now = deps.now ?? new Date();
+  const nowMs = now.getTime();
+
+  const snap = await ref.get();
+  const item = snap.data();
+  if (!item || item.status !== "queued") return "not_queued";
+
+  const paused = millis((await controlRef().get()).get("paused_until"));
+  if (paused !== null && paused > nowMs) return "deferred";
+
+  const request = item as EmailRequest;
+  const createdMs = millis(item.created_at) ?? nowMs;
+  const prepared = await prepare(request, createdMs, deps, nowMs);
+
+  if ("skip" in prepared) {
+    await ref.update({ status: "skipped", reason: prepared.skip, finished_at: Timestamp.fromDate(now) });
+    return "skipped";
+  }
+
+  const statsRef = db().collection("emailStats").doc(hourKey(now));
+  const limit = (item.priority as Priority) === "digest" ? DIGEST_HOURLY_CAP : HOURLY_EMAIL_CAP;
+  const claim = await db().runTransaction(async (tx) => {
+    const [fresh, stats] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
+    if (fresh.get("status") !== "queued") return "not_queued" as const;
+    if (((stats.get("sent") as number | undefined) ?? 0) >= limit) return "deferred" as const;
+    tx.set(statsRef, { sent: FieldValue.increment(1) }, { merge: true });
+    tx.update(ref, { status: "sending", attempts: FieldValue.increment(1) });
+    return "send" as const;
+  });
+  if (claim !== "send") return claim;
+
+  try {
+    const token = await unsubscribeToken(request.uid);
+    const unsubscribe = unsubscribeUrl(request.uid, token);
+    const { text, html } = renderEmail(prepared.content, unsubscribe);
+    await deps.send({ to: prepared.to, subject: prepared.content.subject, text, html, unsubscribeUrl: unsubscribe });
+    await ref.update({ status: "sent", finished_at: Timestamp.fromDate(now) });
+    return "sent";
+  } catch (err) {
+    const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+    const attempts = ((item.attempts as number | undefined) ?? 0) + 1;
+    const final = attempts >= MAX_ATTEMPTS;
+    logger.error("email: send failed", { id: ref.id, type: request.type, attempts, error });
+    await ref.update({ status: final ? "failed" : "queued", error, ...(final ? { finished_at: Timestamp.fromDate(now) } : {}) });
+    if (looksLikeLoginFailure(err)) {
+      logger.error("email: the mail server refused the login, pausing all email for an hour");
+      await controlRef().set(
+        { paused_until: Timestamp.fromMillis(nowMs + AUTH_FAILURE_PAUSE_MS), reason: error, at: Timestamp.fromDate(now) },
+        { merge: true }
+      );
+    }
+    return final ? "failed" : "retry";
+  }
+}
+
+/**
+ * Sends what is waiting in the queue: urgent emails first, oldest first,
+ * until the hour is full. Returns how many were sent.
+ */
+export async function drainOutbox(deps: DeliverDeps, limit = 300): Promise<number> {
+  const queued = await outbox().where("status", "==", "queued").limit(limit).get();
+  const docs = queued.docs.sort((a, b) => {
+    const pa = a.get("priority") === "digest" ? 1 : 0;
+    const pb = b.get("priority") === "digest" ? 1 : 0;
+    if (pa !== pb) return pa - pb;
+    return (millis(a.get("created_at")) ?? 0) - (millis(b.get("created_at")) ?? 0);
+  });
+
+  let sent = 0;
+  let digestFull = false;
+  for (const doc of docs) {
+    const isDigest = doc.get("priority") === "digest";
+    if (isDigest && digestFull) continue;
+    const result = await deliverEmail(doc.ref, deps);
+    if (result === "sent") sent++;
+    if (result === "deferred") {
+      // Urgent deferred means the hour (or the mail server) is full for
+      // everyone; digest deferred only closes the digest's share.
+      if (!isDigest) break;
+      digestFull = true;
+    }
+  }
+  return sent;
+}
+
+export function notificationsMailer(password: string): Mailer {
+  const transport = smtpTransport(NOTIFICATIONS_EMAIL, password);
+  return async (email) => {
+    await transport.sendMail({
+      from: { name: "Whossy", address: NOTIFICATIONS_EMAIL },
+      to: email.to,
+      replyTo: SUPPORT_EMAIL,
+      subject: email.subject,
+      text: email.text,
+      html: email.html,
+      headers: {
+        "List-Unsubscribe": `<${email.unsubscribeUrl}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
+    });
+  };
+}
+
+/** The deployed mailer, or null while the secret is not set (the emulators),
+ *  in which case emails simply wait in the queue. */
+export function liveDeps(): DeliverDeps | null {
+  const password = NOTIFICATIONS_SMTP_PASSWORD.value();
+  if (!password) {
+    logger.warn("email: NOTIFICATIONS_SMTP_PASSWORD is not set, emails stay queued");
+    return null;
+  }
+  return { send: notificationsMailer(password) };
+}
+
+/** Urgent emails go out the moment they are queued. */
+export const sendQueuedEmail = onDocumentCreated(
+  { document: "emailOutbox/{emailId}", secrets: [NOTIFICATIONS_SMTP_PASSWORD] },
+  async (event) => {
+    if (!event.data || event.data.get("priority") === "digest") return;
+    const deps = liveDeps();
+    if (!deps) return;
+    await deliverEmail(event.data.ref, deps);
+  }
+);
+
+// ---- unsubscribe link -----------------------------------------------------------
+
+function sameToken(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Turns emails off for the member if the link's token is theirs. */
+export async function unsubscribe(uid: string, token: string): Promise<boolean> {
+  if (!uid || !token || uid.includes("/")) return false;
+  const saved = (await db().collection("emailPrefs").doc(uid).get()).get("token");
+  if (typeof saved !== "string" || !sameToken(saved, token)) return false;
+  await db()
+    .collection("users")
+    .doc(uid)
+    .update({ "user_settings.email_notifications": false })
+    .catch(() => undefined); // account deleted since: nothing left to email
+  await db().collection("emailPrefs").doc(uid).set({ unsubscribed_at: FieldValue.serverTimestamp() }, { merge: true });
+  return true;
+}
+
+function page(title: string, body: string): string {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(
+    title
+  )}</title></head><body style="margin:0;background:#F6F6F6;font-family:Arial,Helvetica,sans-serif"><div style="max-width:420px;margin:48px auto;background:#fff;border-radius:16px;padding:32px 24px;text-align:center"><div style="font-size:26px;font-weight:bold;color:#F0174B;margin-bottom:20px">Whossy</div><h1 style="font-size:20px;color:#111;margin:0 0 12px">${escapeHtml(
+    title
+  )}</h1>${body}</div></body></html>`;
+}
+
+const P = (s: string) => `<p style="font-size:15px;line-height:1.5;color:#3C3C43;margin:0 0 16px">${escapeHtml(s)}</p>`;
+
+/**
+ * The link at the bottom of every email. Opening it (GET) only asks; the
+ * button (POST) turns emails off, so mail scanners that open links cannot
+ * unsubscribe anyone. Mail apps' own one-click unsubscribe also POSTs here.
+ */
+export const emailPreferences = onRequest(async (req, res) => {
+  const pick = (key: string) => {
+    const fromQuery = req.query[key];
+    if (typeof fromQuery === "string") return fromQuery;
+    const fromBody = (req.body as Record<string, unknown> | undefined)?.[key];
+    return typeof fromBody === "string" ? fromBody : "";
+  };
+  const uid = pick("u");
+  const token = pick("t");
+  res.set("Cache-Control", "no-store");
+
+  if (req.method === "POST") {
+    const ok = await unsubscribe(uid, token);
+    res
+      .status(ok ? 200 : 400)
+      .send(
+        ok
+          ? page("You're unsubscribed", P("You won't get Whossy emails anymore. You can turn them back on any time in Settings in the app."))
+          : page("This link doesn't work", P("Turn emails off in Settings in the Whossy app instead."))
+      );
+    return;
+  }
+  if (req.method !== "GET") {
+    res.status(405).send("Method not allowed");
+    return;
+  }
+  res.send(
+    page(
+      "Turn off Whossy emails?",
+      P("You'll stop getting emails about chats, matches and likes. Notifications in the app are not affected.") +
+        `<form method="post" action="?u=${encodeURIComponent(uid)}&amp;t=${encodeURIComponent(
+          token
+        )}"><button type="submit" style="background:#F0174B;color:#fff;border:0;border-radius:999px;font-size:16px;font-weight:bold;padding:14px 32px;cursor:pointer">Turn off emails</button></form>`
+    )
+  );
+});

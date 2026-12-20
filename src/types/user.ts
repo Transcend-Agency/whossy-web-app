@@ -56,6 +56,7 @@ export type User = {
     online_status?: boolean;
     public_search?: boolean;
     read_receipts?: boolean;
+    email_notifications?: boolean;
   } | null;
   blockedIds?: string[] | null;
   location?: GeoPoint | null;
