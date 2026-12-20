@@ -38,8 +38,10 @@ const member = (overrides = {}) => ({
   first_name: "Ada",
   last_name: "Obi",
   gender: "Female",
-  country_of_origin: "Nigeria",
+  country_of_residence: "NG",
+  state_of_residence: "LA",
   auth_provider: "phone",
+  signup_platform: "android",
   phone_number: "+2348000000000",
   email: "ada@example.com",
   date_of_birth: Timestamp.fromDate(new Date("1995-05-05")),
@@ -85,7 +87,13 @@ test("a new member is emailed once", async () => {
 
   const email = mailer.sent[0];
   assert.equal(email.subject, "New Whossy member: Ada Obi");
-  for (const want of ["Ada Obi", "Female", "Nigeria", "phone", "u1"]) {
+  for (const want of ["Ada Obi", "Female", "Country: Nigeria", "State: Lagos", "phone", "Signed up on: Android app", "u1"]) {
+    if (want.includes(": ")) {
+      assert.ok(email.text.includes(want), `text missing ${want}`);
+      const [k, v] = want.split(": ");
+      assert.ok(email.html.includes(k) && email.html.includes(v), `html missing ${want}`);
+      continue;
+    }
     assert.ok(email.text.includes(want), `text missing ${want}`);
     assert.ok(email.html.includes(want), `html missing ${want}`);
   }
@@ -153,5 +161,33 @@ test("missing fields still produce a readable email", async () => {
   const mailer = fakeMailer();
   await signup.notifySignup("u1", { has_completed_onboarding: true }, mailer.send, NOW);
   assert.equal(mailer.sent[0].subject, "New Whossy member: A new member");
-  assert.ok(mailer.sent[0].text.includes("Country: not set"));
+  const { text } = mailer.sent[0];
+  assert.ok(text.includes("Country: not set"));
+  assert.ok(text.includes("State: not set"));
+  assert.ok(text.includes("Signed up on: not recorded"));
+});
+
+test("each platform is named, and only the three known ones", () => {
+  const platform = (signup_platform) => signup.buildSignupEmail("u1", member({ signup_platform })).text.match(/Signed up on: (.*)/)[1];
+  assert.equal(platform("web"), "Web");
+  assert.equal(platform("android"), "Android app");
+  assert.equal(platform("ios"), "iPhone app");
+  assert.equal(platform("<b>"), "not recorded");
+  assert.equal(platform(undefined), "not recorded");
+});
+
+test("where they live: residence first, the old country field for older accounts", () => {
+  const text = (overrides) => signup.buildSignupEmail("u1", member(overrides)).text;
+  // An account from before sign-up asked where people live.
+  const old = text({ country_of_residence: undefined, state_of_residence: undefined, country_of_origin: "Ghana" });
+  assert.ok(old.includes("Country: Ghana"), old);
+  // Residence wins over the old field.
+  assert.ok(text({ country_of_origin: "Ghana" }).includes("Country: Nigeria"));
+  // A country with no states in the list (none of the apps' choices) shows no State row.
+  const noStates = text({ country_of_residence: "AC", state_of_residence: null });
+  assert.ok(noStates.includes("Country: Ascension Island") && !noStates.includes("State:"), noStates);
+  // Codes missing from the list are shown as they are, not dropped.
+  assert.ok(text({ state_of_residence: "ZZ" }).includes("State: ZZ"));
+  assert.ok(text({ country_of_residence: "Nigeria", state_of_residence: null }).includes("Country: Nigeria"));
+  assert.ok(text({ country_of_residence: "US", state_of_residence: "CA" }).includes("State: California"));
 });

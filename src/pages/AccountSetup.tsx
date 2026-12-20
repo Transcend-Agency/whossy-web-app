@@ -251,6 +251,7 @@ const FillInGender: React.FC<AccountSetupFormPage> = ({ goBack, pageKey }) => {
                 await setDoc(doc(db, "users", id), {
                     uid: id,
                     auth_provider: "phone",
+                    signup_platform: "web",
                     email: auth.currentUser?.email || email,
                     has_completed_account_creation: true,
                     has_completed_onboarding: false,

@@ -65,6 +65,7 @@ const CreateAccount = () => {
             await setDoc(doc(db, "users", user.uid), {
                 uid: user.uid,
                 auth_provider: authProvider == 'email' ? "local" : authProvider,
+                signup_platform: "web",
                 email: user.email,
                 first_name: firstName || "",
                 last_name: lastName || "",
