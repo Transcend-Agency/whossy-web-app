@@ -11,7 +11,9 @@
  * setup beyond that secret.
  *
  * The email carries no phone number, email address or birth date: first and
- * last name, gender, country, how they signed in, and the uid to look them up.
+ * last name, gender, where they live (country and state), how they signed in,
+ * whether they signed up on the web or in the Android or iPhone app, and the
+ * uid to look them up.
  *
  * Each member gets one signupNotifications/{uid} record (status + time, no
  * personal data) that claims the alert, so a re-delivered trigger or a later
@@ -25,6 +27,7 @@ import { onDocumentWritten } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions/v2";
 import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import STATES from "./data/states.json";
 import { SMTP_PASSWORD, SUPPORT_EMAIL, escapeHtml, headerSafe, smtpMailer, type ContactEmail, type Mailer } from "./contact";
 
 export const DAILY_SIGNUP_EMAIL_CAP = 200;
@@ -45,7 +48,14 @@ export function buildSignupEmail(uid: string, data: NonNullable<Data>): ContactE
   const last = clean(data.last_name, 60);
   const name = [first, last].filter(Boolean).join(" ") || "A new member";
   const gender = clean(data.gender, 30) || "not set";
-  const country = clean(data.country_of_origin, 60) || "not set";
+  // Where they live, picked at sign-up. Accounts made before that was asked
+  // only have the old free-text country_of_origin.
+  const countryCode = clean(data.country_of_residence, 10);
+  const stateCode = clean(data.state_of_residence, 10);
+  const country = (countryCode && countryName(countryCode)) || clean(data.country_of_origin, 60) || "not set";
+  const hasStates = !countryCode || Boolean(statesByCountry[countryCode.toUpperCase()]?.length);
+  const state = clean(stateName(countryCode, stateCode), 60) || "not set";
+  const platform = PLATFORMS[String(data.signup_platform)] ?? "not recorded";
   const provider = clean(data.auth_provider, 30) || "unknown";
   const joined = data.created_at instanceof Timestamp ? data.created_at.toDate() : undefined;
   const joinedText = joined ? joined.toUTCString() : "unknown";
@@ -54,6 +64,8 @@ export function buildSignupEmail(uid: string, data: NonNullable<Data>): ContactE
     ["Name", name],
     ["Gender", gender],
     ["Country", country],
+    ...(hasStates ? [["State", state] as [string, string]] : []),
+    ["Signed up on", platform],
     ["Signed in with", provider],
     ["Account created", joinedText],
     ["User id", uid],
@@ -71,6 +83,29 @@ ${rows.map(([k, v]) => `<tr><td style="padding:2px 12px 2px 0;color:#8A8A8E">${e
 
   return { subject: `New Whossy member: ${clean(name, 80)}`, text, html };
 }
+
+// A copy of the apps' states list (src/data/states.json on web,
+// assets/data/states.json on mobile): users store state codes, the email shows
+// names. A web test fails if the two web copies drift apart.
+const statesByCountry = STATES as unknown as Record<string, [string, string][]>;
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+/** "Nigeria" for "NG". Anything that isn't a country code comes back as it is. */
+export function countryName(code: string): string {
+  try {
+    return regionNames.of(code.toUpperCase()) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** The state's name, its stored code if unknown, or null when none is set. */
+export function stateName(countryCode: string, stateCode: string): string | null {
+  if (!stateCode) return null;
+  return statesByCountry[countryCode.toUpperCase()]?.find(([code]) => code === stateCode)?.[1] ?? stateCode;
+}
+
+const PLATFORMS: Record<string, string> = { web: "Web", android: "Android app", ios: "iPhone app" };
 
 const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 
