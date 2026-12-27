@@ -4,8 +4,9 @@
 // daily cap are recorded on the message, and that what a visitor typed
 // cannot break out of the email's headers or HTML.
 //
-// Not covered here: the real whossy.com SMTP server. Send one real message
-// through the form after deploying to confirm the SMTP_PASSWORD secret.
+// Not covered here: the real Resend API (see mail.test.js). Send one real
+// message through the form after deploying to confirm the RESEND_API_KEY
+// secret.
 //
 // Run via `npm run test:contact` (builds functions/ first, needs Java).
 
@@ -72,6 +73,7 @@ test("a new message is emailed once, with the sender as Reply-To", async () => {
   const [email] = mailer.sent;
   assert.deepEqual(email.replyTo, { name: "Ada Obi", address: "ada@example.com" });
   assert.equal(email.subject, "Contact form: Ada Obi");
+  assert.equal(email.idempotencyKey, "contact-form/m1", "a retried send is never delivered twice");
   assert.match(email.text, /Hello, I have a question about premium\./);
   assert.match(email.text, /Message id: m1/);
 

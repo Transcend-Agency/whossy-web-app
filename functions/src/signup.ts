@@ -6,9 +6,8 @@
  * the point a person is really a member: an account created and abandoned
  * halfway through sign-up sends nothing.
  *
- * It reuses the contact form's mailer (mail.whossy.com as the support
- * mailbox, the SMTP_PASSWORD secret — see contact.ts), so it needs no extra
- * setup beyond that secret.
+ * It reuses the contact form's mailer (Resend, the RESEND_API_KEY secret —
+ * see mail.ts and contact.ts), so it needs no extra setup beyond that secret.
  *
  * The email carries no phone number, email address or birth date: first and
  * last name, gender, where they live (country and state), how they signed in,
@@ -28,9 +27,10 @@ import { logger } from "firebase-functions/v2";
 import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import STATES from "./data/states.json";
-import { SMTP_PASSWORD, SUPPORT_EMAIL, escapeHtml, headerSafe, smtpMailer, type ContactEmail, type Mailer } from "./contact";
+import { SUPPORT_EMAIL, escapeHtml, headerSafe, supportMailer, type ContactEmail, type Mailer } from "./contact";
+import { DAILY_BUDGET, RESEND_API_KEY } from "./mail";
 
-export const DAILY_SIGNUP_EMAIL_CAP = 200;
+export const DAILY_SIGNUP_EMAIL_CAP = DAILY_BUDGET.signups;
 
 // Lazy — see the comment in verification.ts.
 const db = () => admin.firestore();
@@ -138,7 +138,7 @@ export async function notifySignup(uid: string, data: NonNullable<Data>, send: M
   }
 
   try {
-    await send(buildSignupEmail(uid, data));
+    await send({ ...buildSignupEmail(uid, data), idempotencyKey: `signup-alert/${uid}` });
     await ref.set({ status: "sent", to: SUPPORT_EMAIL, at: FieldValue.serverTimestamp() });
     return "sent";
   } catch (err) {
@@ -149,15 +149,15 @@ export async function notifySignup(uid: string, data: NonNullable<Data>, send: M
   }
 }
 
-export const notifyAdminOnSignup = onDocumentWritten({ document: "users/{uid}", secrets: [SMTP_PASSWORD] }, async (event) => {
+export const notifyAdminOnSignup = onDocumentWritten({ document: "users/{uid}", secrets: [RESEND_API_KEY] }, async (event) => {
   const after = event.data?.after.data();
   if (!after || !justCompletedOnboarding(event.data?.before.data(), after)) return;
   // Deployed, the secret is always set. Without it (the local emulators) there
-  // is nothing to log in with, so do not claim the member or touch the network.
-  const password = SMTP_PASSWORD.value();
-  if (!password) {
-    logger.warn("signup: SMTP_PASSWORD is not set, admin email skipped", { uid: event.params.uid });
+  // is nothing to send with, so do not claim the member or touch the network.
+  const apiKey = RESEND_API_KEY.value();
+  if (!apiKey) {
+    logger.warn("signup: RESEND_API_KEY is not set, admin email skipped", { uid: event.params.uid });
     return;
   }
-  await notifySignup(event.params.uid, after, smtpMailer(password, "Whossy sign-ups"));
+  await notifySignup(event.params.uid, after, supportMailer(apiKey, "Whossy sign-ups"));
 });

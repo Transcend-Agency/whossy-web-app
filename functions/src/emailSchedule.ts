@@ -20,7 +20,8 @@ import { logger } from "firebase-functions/v2";
 import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { participantsOf } from "./chatId";
-import { NOTIFICATIONS_SMTP_PASSWORD, drainOutbox, liveDeps, queueEmail, queueEmailSafely } from "./email";
+import { RESEND_API_KEY } from "./mail";
+import { drainOutbox, liveDeps, queueEmail, queueEmailSafely } from "./email";
 
 const HOUR_MS = 60 * 60 * 1000;
 const HOLD_WINDOW_MS = 48 * HOUR_MS;
@@ -178,7 +179,7 @@ export async function pruneEmailRecords(now = new Date()): Promise<number> {
 }
 
 export const runEmailSchedule = onSchedule(
-  { schedule: "every 10 minutes", secrets: [NOTIFICATIONS_SMTP_PASSWORD], timeoutSeconds: 300 },
+  { schedule: "every 10 minutes", secrets: [RESEND_API_KEY], timeoutSeconds: 300 },
   async () => {
     const queued = await queueChatEmails();
     const deps = liveDeps();
@@ -188,12 +189,12 @@ export const runEmailSchedule = onSchedule(
 );
 
 export const queueWeeklyLikesDigest = onSchedule(
-  { schedule: "every monday 10:00", timeZone: "Africa/Lagos", secrets: [NOTIFICATIONS_SMTP_PASSWORD], timeoutSeconds: 300 },
+  { schedule: "every monday 10:00", timeZone: "Africa/Lagos", secrets: [RESEND_API_KEY], timeoutSeconds: 300 },
   async () => {
     const queued = await queueLikesDigest();
     const pruned = await pruneEmailRecords();
     const deps = liveDeps();
     const sent = deps ? await drainOutbox(deps) : 0;
-    logger.info(`queueWeeklyLikesDigest: queued ${queued}, sent ${sent} now (the rest over the next hours), pruned ${pruned}`);
+    logger.info(`queueWeeklyLikesDigest: queued ${queued}, sent ${sent} now (the rest over the next days), pruned ${pruned}`);
   }
 );

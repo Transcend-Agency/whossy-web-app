@@ -7,18 +7,15 @@
  * replied", the chat window closing, the refund, the missed chat. Matches and
  * a weekly likes digest go out too.
  *
- * Mail goes through the whossy.com mail server (cPanel/Exim, same as the
- * contact form) logged in as notifications@whossy.com. Its password is the
- * NOTIFICATIONS_SMTP_PASSWORD secret:
- *   firebase functions:secrets:set NOTIFICATIONS_SMTP_PASSWORD
+ * Mail goes out through Resend (see mail.ts and its RESEND_API_KEY secret)
+ * from notifications@updates.whossy.com, with replies going to support.
  *
  * Every email is a document in emailOutbox/{id}. The id names the event
  * (type + chat + cycle), so the same email can only ever be queued once, no
  * matter how many times a trigger or the sweep runs. Urgent emails are sent
  * as soon as they are queued; the weekly digest is sent by the sweep a little
- * at a time. Both respect an hourly cap, because the host limits how much a
- * shared server may send: an email over the cap stays queued for the next
- * sweep. Just before sending, each email is checked again (still relevant,
+ * at a time. Both respect a daily cap that keeps the total under the Resend
+ * plan's allowance: an email over the cap stays queued for the next day. Just before sending, each email is checked again (still relevant,
  * recipient still wants emails, nobody blocked anybody), so a late email is
  * dropped rather than sent wrong.
  *
@@ -32,29 +29,24 @@
 
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { onRequest } from "firebase-functions/v2/https";
-import { defineSecret } from "firebase-functions/params";
 import { logger } from "firebase-functions/v2";
 import * as admin from "firebase-admin";
 import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { SUPPORT_EMAIL, escapeHtml, headerSafe, smtpTransport } from "./contact";
+import { SUPPORT_EMAIL, escapeHtml, headerSafe } from "./contact";
+import { DAILY_BUDGET, MailError, RESEND_API_KEY, SENDING_DOMAIN, sendWithResend } from "./mail";
 
-export const NOTIFICATIONS_SMTP_PASSWORD = defineSecret("NOTIFICATIONS_SMTP_PASSWORD");
-export const NOTIFICATIONS_EMAIL = "notifications@whossy.com";
+export const NOTIFICATIONS_EMAIL = `notifications@${SENDING_DOMAIN}`;
 
-/**
- * Most emails sent in one hour (UTC clock hour), all types together. Kept
- * under the host's limit, which also has to cover the support mailbox.
- * Raise it once the host confirms a higher one.
- */
-export const HOURLY_EMAIL_CAP = 80;
-/** The digest only sends while the hour's total is below this, so it
+/** Most member emails sent in one UTC day, all types together. */
+export const DAILY_EMAIL_CAP = DAILY_BUDGET.members;
+/** The digest only sends while the day's total is below this, so it
  *  always leaves room for the urgent emails. */
-export const DIGEST_HOURLY_CAP = 40;
+export const DIGEST_DAILY_CAP = DAILY_BUDGET.membersDigest;
 /** A failed send is retried by the sweep this many times in all. */
 export const MAX_ATTEMPTS = 3;
-/** After the server refuses the login, all sending stops this long, so the
- *  host's brute-force protection (cPHulk) does not lock the mailbox. */
+/** After Resend refuses the API key, all sending stops this long; the
+ *  emails wait in the queue without using up their tries. */
 export const AUTH_FAILURE_PAUSE_MS = 60 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -102,6 +94,8 @@ export type EmailRequest = {
 };
 
 export type OutgoingEmail = {
+  /** The outbox id: names the email, so a retry is never delivered twice. */
+  id: string;
   to: string;
   subject: string;
   text: string;
@@ -482,16 +476,24 @@ async function prepare(request: EmailRequest, createdMs: number, deps: DeliverDe
 
 // ---- sending ----------------------------------------------------------------------
 
-const hourKey = (d: Date) => d.toISOString().slice(0, 13);
-const controlRef = () => db().collection("emailControl").doc("smtp");
+const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+const controlRef = () => db().collection("emailControl").doc("mail");
 
-function looksLikeLoginFailure(err: unknown): boolean {
-  const e = err as { code?: string; responseCode?: number; message?: string };
-  return e?.code === "EAUTH" || e?.responseCode === 535 || /\b535\b|authentication/i.test(e?.message ?? "");
+/** Midnight UTC after `ms`, when Resend's daily allowance starts again. */
+const nextUtcDay = (ms: number) => {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+};
+
+async function pauseSending(untilMs: number, reason: string, now: Date): Promise<void> {
+  await controlRef().set(
+    { paused_until: Timestamp.fromMillis(untilMs), reason, at: Timestamp.fromDate(now) },
+    { merge: true }
+  );
 }
 
 /**
- * Sends one queued email if it is still wanted and the hour has room. Safe to
+ * Sends one queued email if it is still wanted and the day has room. Safe to
  * call twice for the same email: only one call gets to send it.
  */
 export async function deliverEmail(ref: DocumentReference, deps: DeliverDeps): Promise<DeliverResult> {
@@ -514,8 +516,8 @@ export async function deliverEmail(ref: DocumentReference, deps: DeliverDeps): P
     return "skipped";
   }
 
-  const statsRef = db().collection("emailStats").doc(hourKey(now));
-  const limit = (item.priority as Priority) === "digest" ? DIGEST_HOURLY_CAP : HOURLY_EMAIL_CAP;
+  const statsRef = db().collection("emailStats").doc(dayKey(now));
+  const limit = (item.priority as Priority) === "digest" ? DIGEST_DAILY_CAP : DAILY_EMAIL_CAP;
   const claim = await db().runTransaction(async (tx) => {
     const [fresh, stats] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
     if (fresh.get("status") !== "queued") return "not_queued" as const;
@@ -530,29 +532,39 @@ export async function deliverEmail(ref: DocumentReference, deps: DeliverDeps): P
     const token = await unsubscribeToken(request.uid);
     const unsubscribe = unsubscribeUrl(request.uid, token);
     const { text, html } = renderEmail(prepared.content, unsubscribe);
-    await deps.send({ to: prepared.to, subject: prepared.content.subject, text, html, unsubscribeUrl: unsubscribe });
+    await deps.send({ id: ref.id, to: prepared.to, subject: prepared.content.subject, text, html, unsubscribeUrl: unsubscribe });
     await ref.update({ status: "sent", finished_at: Timestamp.fromDate(now) });
     return "sent";
   } catch (err) {
     const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
-    const attempts = ((item.attempts as number | undefined) ?? 0) + 1;
-    const final = attempts >= MAX_ATTEMPTS;
-    logger.error("email: send failed", { id: ref.id, type: request.type, attempts, error });
-    await ref.update({ status: final ? "failed" : "queued", error, ...(final ? { finished_at: Timestamp.fromDate(now) } : {}) });
-    if (looksLikeLoginFailure(err)) {
-      logger.error("email: the mail server refused the login, pausing all email for an hour");
-      await controlRef().set(
-        { paused_until: Timestamp.fromMillis(nowMs + AUTH_FAILURE_PAUSE_MS), reason: error, at: Timestamp.fromDate(now) },
-        { merge: true }
-      );
+    const kind = err instanceof MailError ? err.kind : "temporary";
+
+    if (kind === "auth" || kind === "quota" || kind === "rate") {
+      // Not this email's fault: it goes back in the queue without using up
+      // one of its tries, and gives back its place in the day's budget.
+      await ref.update({ status: "queued", attempts: FieldValue.increment(-1), error });
+      await statsRef.set({ sent: FieldValue.increment(-1) }, { merge: true });
+      if (kind === "auth") {
+        logger.error("email: Resend refused the API key, pausing all email for an hour", { error });
+        await pauseSending(nowMs + AUTH_FAILURE_PAUSE_MS, error, now);
+      } else if (kind === "quota") {
+        logger.error("email: the Resend plan's allowance is used up, pausing email until tomorrow (UTC)", { error });
+        await pauseSending(nextUtcDay(nowMs), error, now);
+      }
+      return "deferred";
     }
+
+    const attempts = ((item.attempts as number | undefined) ?? 0) + 1;
+    const final = kind === "permanent" || attempts >= MAX_ATTEMPTS;
+    logger.error("email: send failed", { id: ref.id, type: request.type, attempts, kind, error });
+    await ref.update({ status: final ? "failed" : "queued", error, ...(final ? { finished_at: Timestamp.fromDate(now) } : {}) });
     return final ? "failed" : "retry";
   }
 }
 
 /**
  * Sends what is waiting in the queue: urgent emails first, oldest first,
- * until the hour is full. Returns how many were sent.
+ * until the day's budget is used. Returns how many were sent.
  */
 export async function drainOutbox(deps: DeliverDeps, limit = 300): Promise<number> {
   const queued = await outbox().where("status", "==", "queued").limit(limit).get();
@@ -571,7 +583,7 @@ export async function drainOutbox(deps: DeliverDeps, limit = 300): Promise<numbe
     const result = await deliverEmail(doc.ref, deps);
     if (result === "sent") sent++;
     if (result === "deferred") {
-      // Urgent deferred means the hour (or the mail server) is full for
+      // Urgent deferred means the day (or Resend) is full for
       // everyone; digest deferred only closes the digest's share.
       if (!isDigest) break;
       digestFull = true;
@@ -580,11 +592,10 @@ export async function drainOutbox(deps: DeliverDeps, limit = 300): Promise<numbe
   return sent;
 }
 
-export function notificationsMailer(password: string): Mailer {
-  const transport = smtpTransport(NOTIFICATIONS_EMAIL, password);
-  return async (email) => {
-    await transport.sendMail({
-      from: { name: "Whossy", address: NOTIFICATIONS_EMAIL },
+export function notificationsMailer(apiKey: string): Mailer {
+  return (email) =>
+    sendWithResend(apiKey, {
+      from: `Whossy <${NOTIFICATIONS_EMAIL}>`,
       to: email.to,
       replyTo: SUPPORT_EMAIL,
       subject: email.subject,
@@ -594,24 +605,24 @@ export function notificationsMailer(password: string): Mailer {
         "List-Unsubscribe": `<${email.unsubscribeUrl}>`,
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
       },
+      idempotencyKey: `member-email/${email.id}`,
     });
-  };
 }
 
 /** The deployed mailer, or null while the secret is not set (the emulators),
  *  in which case emails simply wait in the queue. */
 export function liveDeps(): DeliverDeps | null {
-  const password = NOTIFICATIONS_SMTP_PASSWORD.value();
-  if (!password) {
-    logger.warn("email: NOTIFICATIONS_SMTP_PASSWORD is not set, emails stay queued");
+  const apiKey = RESEND_API_KEY.value();
+  if (!apiKey) {
+    logger.warn("email: RESEND_API_KEY is not set, emails stay queued");
     return null;
   }
-  return { send: notificationsMailer(password) };
+  return { send: notificationsMailer(apiKey) };
 }
 
 /** Urgent emails go out the moment they are queued. */
 export const sendQueuedEmail = onDocumentCreated(
-  { document: "emailOutbox/{emailId}", secrets: [NOTIFICATIONS_SMTP_PASSWORD] },
+  { document: "emailOutbox/{emailId}", secrets: [RESEND_API_KEY] },
   async (event) => {
     if (!event.data || event.data.get("priority") === "digest") return;
     const deps = liveDeps();
