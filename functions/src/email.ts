@@ -35,6 +35,7 @@ import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/fi
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { SUPPORT_EMAIL, escapeHtml, headerSafe } from "./contact";
 import { DAILY_BUDGET, MailError, RESEND_API_KEY, SENDING_DOMAIN, sendWithResend } from "./mail";
+import { LOGO_CONTENT_ID, LOGO_HEIGHT, LOGO_PNG_BASE64, LOGO_WIDTH } from "./emailLogo";
 
 export const NOTIFICATIONS_EMAIL = `notifications@${SENDING_DOMAIN}`;
 
@@ -388,7 +389,7 @@ export function renderEmail(content: EmailContent, unsubscribe: string): { text:
 <span style="display:none;max-height:0;overflow:hidden">${escapeHtml(content.paragraphs[0] ?? "")}</span>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F6F6F6"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#FFFFFF;border-radius:16px;font-family:Arial,Helvetica,sans-serif">
-<tr><td align="center" style="padding:28px 24px 8px;font-size:26px;font-weight:bold;color:#F0174B;letter-spacing:0.5px">Whossy</td></tr>
+<tr><td align="center" style="padding:28px 24px 8px;font-size:26px;font-weight:bold;color:#F0174B;letter-spacing:0.5px"><img src="cid:${LOGO_CONTENT_ID}" alt="Whossy" width="${LOGO_WIDTH}" height="${LOGO_HEIGHT}" style="display:block;margin:0 auto;width:${LOGO_WIDTH}px;height:${LOGO_HEIGHT}px;border:0;outline:none;text-decoration:none;font-size:26px;font-weight:bold;color:#F0174B"></td></tr>
 <tr><td style="padding:16px 28px 8px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
 ${photo}
@@ -605,6 +606,9 @@ export function notificationsMailer(apiKey: string): Mailer {
         "List-Unsubscribe": `<${email.unsubscribeUrl}>`,
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
       },
+      attachments: [
+        { filename: "whossy-logo.png", content: LOGO_PNG_BASE64, contentType: "image/png", contentId: LOGO_CONTENT_ID },
+      ],
       idempotencyKey: `member-email/${email.id}`,
     });
 }

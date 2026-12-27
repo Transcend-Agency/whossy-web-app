@@ -78,7 +78,28 @@ test("optional fields are left out rather than sent empty", async () => {
   const [{ init, body }] = resend.calls;
   assert.equal("reply_to" in body, false);
   assert.equal("headers" in body, false);
+  assert.equal("attachments" in body, false);
   assert.equal("Idempotency-Key" in init.headers, false);
+});
+
+test("attachments are sent in Resend's field names, with the inline Content-ID", async () => {
+  const resend = fakeResend(ok);
+  await mail.sendWithResend(
+    KEY,
+    {
+      ...message,
+      attachments: [
+        { filename: "logo.png", content: "aGk=", contentType: "image/png", contentId: "whossy-logo" },
+        { filename: "notes.txt", content: "aGk=" },
+      ],
+    },
+    resend.fetch,
+    noPause
+  );
+  assert.deepEqual(resend.calls[0].body.attachments, [
+    { filename: "logo.png", content: "aGk=", content_type: "image/png", content_id: "whossy-logo" },
+    { filename: "notes.txt", content: "aGk=" },
+  ]);
 });
 
 for (const [label, status, name, kind] of [
@@ -173,6 +194,21 @@ test("member emails come from notifications@updates.whossy.com with one-click un
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
   });
   assert.equal(init.headers["Idempotency-Key"], "member-email/new_match_m1_B");
+  // The logo travels inside the email as an inline PNG.
+  assert.equal(body.attachments.length, 1);
+  const [logo] = body.attachments;
+  assert.equal(logo.filename, "whossy-logo.png");
+  assert.equal(logo.content_type, "image/png");
+  assert.equal(logo.content_id, "whossy-logo");
+  assert.equal(Buffer.from(logo.content, "base64").subarray(1, 4).toString(), "PNG");
+});
+
+test("the email header shows the logo by Content-ID, with the name as fallback text", () => {
+  const { html } = email.renderEmail(
+    { subject: "s", heading: "h", paragraphs: ["p"], button: { label: "Open", url: "https://whossy.com" } },
+    "https://example.com/u"
+  );
+  assert.match(html, /<img src="cid:whossy-logo" alt="Whossy" width="176" height="48"/);
 });
 
 test("contact and sign-up alerts go to support from alerts@updates.whossy.com", async () => {

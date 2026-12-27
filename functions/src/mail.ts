@@ -64,11 +64,22 @@ export type MailMessage = {
   text: string;
   html: string;
   headers?: Record<string, string>;
+  /** Files sent with the email. One with a contentId can be shown in the
+   *  HTML as <img src="cid:<contentId>">. */
+  attachments?: MailAttachment[];
   /**
    * Names this email for 24 hours: a retry with the same key is never
    * delivered twice. Use one key per email, e.g. `member-email/<outbox id>`.
    */
   idempotencyKey?: string;
+};
+
+export type MailAttachment = {
+  filename: string;
+  /** The file, Base64 encoded. */
+  content: string;
+  contentType?: string;
+  contentId?: string;
 };
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -106,6 +117,16 @@ export async function sendWithResend(
     text: message.text,
     html: message.html,
     ...(message.headers ? { headers: message.headers } : {}),
+    ...(message.attachments?.length
+      ? {
+          attachments: message.attachments.map((a) => ({
+            filename: a.filename,
+            content: a.content,
+            ...(a.contentType ? { content_type: a.contentType } : {}),
+            ...(a.contentId ? { content_id: a.contentId } : {}),
+          })),
+        }
+      : {}),
   });
   const headers: Record<string, string> = {
     Authorization: `Bearer ${apiKey}`,
