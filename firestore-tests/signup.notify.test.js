@@ -5,8 +5,8 @@
 // daily cap are recorded, and that what a member typed cannot break out of the
 // email's headers or HTML.
 //
-// Not covered here: the real whossy.com SMTP server (same SMTP_PASSWORD secret
-// as the contact form) and the live trigger. After deploying, finish a test
+// Not covered here: the real Resend API (same RESEND_API_KEY secret as the
+// contact form, see mail.test.js) and the live trigger. After deploying, finish a test
 // profile and check support@whossy.com.
 //
 // Run via `npm run test:signup` (builds functions/ first, needs Java).
@@ -87,6 +87,7 @@ test("a new member is emailed once", async () => {
 
   const email = mailer.sent[0];
   assert.equal(email.subject, "New Whossy member: Ada Obi");
+  assert.equal(email.idempotencyKey, "signup-alert/u1", "a retried send is never delivered twice");
   for (const want of ["Ada Obi", "Female", "Country: Nigeria", "State: Lagos", "phone", "Signed up on: Android app", "u1"]) {
     if (want.includes(": ")) {
       assert.ok(email.text.includes(want), `text missing ${want}`);

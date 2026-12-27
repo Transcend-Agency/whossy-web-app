@@ -5,30 +5,26 @@
  * in firestore.rules). This trigger emails each new message to support, with
  * Reply-To set to the sender so answering is one click.
  *
- * Mail goes out through the whossy.com mail server (cPanel/Exim at
- * mail.whossy.com, port 465, implicit TLS) logged in as the support mailbox.
- * Its password is the SMTP_PASSWORD secret:
- *   firebase functions:secrets:set SMTP_PASSWORD
+ * Mail goes out through Resend (see mail.ts and its RESEND_API_KEY secret)
+ * from alerts@updates.whossy.com to the support mailbox.
  *
  * Each message records what happened in its own `notification` field
  * (sending / sent / failed / skipped), so a failure is visible next to the
  * message in the console. The form is open to anyone, so emails stop after
- * DAILY_EMAIL_CAP a day; later messages are still stored, just not emailed.
+ * DAILY_EMAIL_CAP a day (DAILY_BUDGET.contact in mail.ts); later messages are
+ * still stored, just not emailed.
  */
 
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
-import { defineSecret } from "firebase-functions/params";
 import { logger } from "firebase-functions/v2";
 import * as admin from "firebase-admin";
 import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
-import nodemailer from "nodemailer";
-
-export const SMTP_PASSWORD = defineSecret("SMTP_PASSWORD");
+import { DAILY_BUDGET, RESEND_API_KEY, SENDING_DOMAIN, sendWithResend } from "./mail";
 
 export const SUPPORT_EMAIL = "support@whossy.com";
-const SMTP_HOST = "mail.whossy.com";
-const SMTP_PORT = 465;
-export const DAILY_EMAIL_CAP = 200;
+/** The From address of the alerts the functions send to support. */
+export const ALERTS_EMAIL = `alerts@${SENDING_DOMAIN}`;
+export const DAILY_EMAIL_CAP = DAILY_BUDGET.contact;
 
 // Lazy — see the comment in verification.ts.
 const db = () => admin.firestore();
@@ -40,6 +36,8 @@ export type ContactEmail = {
   // Omitted when the sender's address is not a plain one we can trust in a
   // header; the message still arrives, with the address in the body.
   replyTo?: { name: string; address: string };
+  /** One per message, so a retried send is never delivered twice. */
+  idempotencyKey?: string;
 };
 export type Mailer = (email: ContactEmail) => Promise<void>;
 
@@ -126,7 +124,7 @@ export async function notifyContactMessage(ref: DocumentReference, send: Mailer,
   }
 
   try {
-    await send(buildContactEmail(ref.id, claim.data));
+    await send({ ...buildContactEmail(ref.id, claim.data), idempotencyKey: `contact-form/${ref.id}` });
     await ref.update({ notification: { status: "sent", to: SUPPORT_EMAIL, at: FieldValue.serverTimestamp() } });
     return "sent";
   } catch (err) {
@@ -137,37 +135,31 @@ export async function notifyContactMessage(ref: DocumentReference, send: Mailer,
   }
 }
 
-/** A connection to the whossy.com mail server, logged in as `user`. */
-export function smtpTransport(user: string, password: string) {
-  return nodemailer.createTransport({
-    host: SMTP_HOST,
-    port: SMTP_PORT,
-    secure: true,
-    auth: { user, pass: password },
-    connectionTimeout: 15_000,
-    greetingTimeout: 15_000,
-    socketTimeout: 20_000,
-  });
-}
-
-export function smtpMailer(password: string, fromName = "Whossy contact form"): Mailer {
-  const transport = smtpTransport(SUPPORT_EMAIL, password);
-  return async (email) => {
-    await transport.sendMail({
-      from: { name: fromName, address: SUPPORT_EMAIL },
+/** Sends alerts to the support mailbox through Resend. */
+export function supportMailer(apiKey: string, fromName = "Whossy contact form"): Mailer {
+  return (email) =>
+    sendWithResend(apiKey, {
+      from: `${fromName} <${ALERTS_EMAIL}>`,
       to: SUPPORT_EMAIL,
-      replyTo: email.replyTo,
+      replyTo: email.replyTo?.address,
       subject: email.subject,
       text: email.text,
       html: email.html,
+      idempotencyKey: email.idempotencyKey,
     });
-  };
 }
 
 export const notifyOnContactMessage = onDocumentCreated(
-  { document: "contactMessages/{messageId}", secrets: [SMTP_PASSWORD] },
+  { document: "contactMessages/{messageId}", secrets: [RESEND_API_KEY] },
   async (event) => {
     if (!event.data) return;
-    await notifyContactMessage(event.data.ref, smtpMailer(SMTP_PASSWORD.value()));
+    // Deployed, the secret is always set. Without it (the local emulators)
+    // leave the message unclaimed and stay off the network.
+    const apiKey = RESEND_API_KEY.value();
+    if (!apiKey) {
+      logger.warn("contact: RESEND_API_KEY is not set, message stored only", { id: event.data.id });
+      return;
+    }
+    await notifyContactMessage(event.data.ref, supportMailer(apiKey));
   }
 );

@@ -2,10 +2,11 @@
 // Firestore emulator with the real compiled code, a fake mailer and a fake
 // address lookup. They cover when each member email is queued, that it is
 // queued once, the checks just before sending (still relevant, opted in, not
-// blocked), the hourly cap, retries and the pause after a refused login, the
+// blocked), the daily cap, retries, what each kind of Resend error does, the
 // weekly likes count, the wording, and the unsubscribe link.
 //
-// Not covered here: the real notifications@whossy.com mailbox and the live
+// Not covered here: the real Resend API (mail.test.js covers the request it
+// is sent and how its answers are read) and the live
 // triggers and schedules. After deploying, run the live test in the vault
 // note "Email Notifications".
 //
@@ -20,6 +21,7 @@ process.env.APP_FRONTEND_URL = "https://whossy.com";
 
 const fns = require("../functions/lib/index.js");
 const email = require("../functions/lib/email.js");
+const { MailError } = require("../functions/lib/mail.js");
 const schedule = require("../functions/lib/emailSchedule.js");
 const admin = require("../functions/node_modules/firebase-admin");
 const { Timestamp } = require(require.resolve("firebase-admin/firestore", { paths: [`${__dirname}/../functions`] }));
@@ -170,10 +172,11 @@ test("the invitation is sent to the recipient with the sender's name, escaped", 
   assert.ok(!message.html.includes("<b>Ada</b>"), "the name is escaped in the HTML");
   assert.ok(message.html.includes("&lt;b&gt;Ada&lt;/b&gt;"));
   assert.match(message.html, /https:\/\/whossy\.com\/dashboard\/chat/);
+  assert.equal(message.id, `chat_invite_${CHAT}_${hold}`, "the outbox id names the email for Resend");
   assert.match(message.unsubscribeUrl, /emailPreferences\?u=bbbUserBen&t=[0-9a-f]{48}$/);
   assert.ok(message.html.includes("unsubscribe here"));
   assert.equal((await outboxDoc(`chat_invite_${CHAT}_${hold}`).get()).get("status"), "sent");
-  assert.equal((await db.collection("emailStats").doc("2026-12-16T12").get()).get("sent"), 1);
+  assert.equal((await db.collection("emailStats").doc("2026-12-16").get()).get("sent"), 1);
 });
 
 test("delivering the same email twice sends it once", async () => {
@@ -239,23 +242,23 @@ test("an email left in the queue too long is dropped", async () => {
   assert.equal((await ref.get()).get("reason"), "stale");
 });
 
-test("over the hourly cap an email waits in the queue for the next sweep", async () => {
+test("over the daily cap an email waits in the queue for the next day", async () => {
   await seedUsers();
-  await db.collection("emailStats").doc("2026-12-16T12").set({ sent: email.HOURLY_EMAIL_CAP });
+  await db.collection("emailStats").doc("2026-12-16").set({ sent: email.DAILY_EMAIL_CAP });
   await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
   await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
   const mailer = fakeMailer();
   const ref = outboxDoc("new_match_m1_B");
   assert.equal(await email.deliverEmail(ref, deps(mailer)), "deferred");
   assert.equal((await ref.get()).get("status"), "queued");
-  // The next hour has room.
-  const nextHour = new Date(NOW.getTime() + HOUR);
-  assert.equal(await email.deliverEmail(ref, deps(mailer, nextHour)), "sent");
+  // An hour later the day is still full; the next day has room.
+  assert.equal(await email.deliverEmail(ref, deps(mailer, new Date(NOW.getTime() + HOUR))), "deferred");
+  assert.equal(await email.deliverEmail(ref, deps(mailer, new Date(NOW.getTime() + 13 * HOUR))), "sent");
 });
 
 test("the digest leaves room for urgent emails, and urgent ones go first", async () => {
   await seedUsers();
-  await db.collection("emailStats").doc("2026-12-16T12").set({ sent: email.DIGEST_HOURLY_CAP });
+  await db.collection("emailStats").doc("2026-12-16").set({ sent: email.DIGEST_DAILY_CAP });
   await email.queueEmail("likes_digest_w_B", { uid: B, type: "likes_digest", priority: "digest", like_count: 3 }, NOW);
   await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
   await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
@@ -280,13 +283,17 @@ test("a failed send is retried, then given up after three tries", async () => {
   assert.equal(doc.error, "Connection timeout");
 });
 
-test("a refused login pauses all email for an hour", async () => {
+test("a refused API key pauses all email for an hour without using up a try", async () => {
   await seedUsers();
   await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
   await email.queueEmail("new_match_m1_A", { uid: A, type: "new_match", other_uid: B, match_id: "m1" }, NOW);
   await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
-  const refused = Object.assign(new Error("Invalid login: 535 Incorrect authentication data"), { code: "EAUTH", responseCode: 535 });
-  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_A"), deps(fakeMailer({ fail: refused }))), "retry");
+  const refused = new MailError("Resend 401 validation_error: API key is invalid", "auth", 401);
+  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_A"), deps(fakeMailer({ fail: refused }))), "deferred");
+  const waiting = (await outboxDoc("new_match_m1_A").get()).data();
+  assert.equal(waiting.status, "queued");
+  assert.equal(waiting.attempts, 0, "the key's fault, not the email's");
+  assert.equal((await db.collection("emailStats").doc("2026-12-16").get()).get("sent"), 0, "its budget place is given back");
   const ok = fakeMailer();
   assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_B"), deps(ok)), "deferred", "paused");
   assert.equal(ok.sent.length, 0);
@@ -412,4 +419,50 @@ test("old queue entries are pruned", async () => {
   await outboxDoc("old").update({ status: "sent" });
   assert.equal(await schedule.pruneEmailRecords(NOW), 1);
   assert.deepEqual((await allOutbox()).map((i) => i.id), ["new"]);
+});
+
+test("an email Resend refuses outright is not retried", async () => {
+  await seedUsers();
+  await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
+  await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
+  const ref = outboxDoc("new_match_m1_B");
+  const refused = new MailError("Resend 422 validation_error: Invalid `to` field", "permanent", 422);
+  assert.equal(await email.deliverEmail(ref, deps(fakeMailer({ fail: refused }))), "failed");
+  const doc = (await ref.get()).data();
+  assert.equal(doc.status, "failed");
+  assert.equal(doc.attempts, 1);
+  assert.match(doc.error, /422/);
+});
+
+test("when the plan's allowance is used up, email waits until the next UTC day", async () => {
+  await seedUsers();
+  await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
+  await email.queueEmail("new_match_m1_A", { uid: A, type: "new_match", other_uid: B, match_id: "m1" }, NOW);
+  await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
+  const quota = new MailError("Resend 429 daily_quota_exceeded: You have reached your daily email sending quota.", "quota", 429);
+  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_A"), deps(fakeMailer({ fail: quota }))), "deferred");
+  assert.equal((await outboxDoc("new_match_m1_A").get()).get("attempts"), 0);
+  const ok = fakeMailer();
+  const lateTonight = new Date("2026-12-16T23:59:00Z");
+  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_B"), deps(ok, lateTonight)), "deferred", "paused");
+  const tomorrow = new Date("2026-12-17T00:01:00Z");
+  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_B"), deps(ok, tomorrow)), "sent");
+  assert.equal(await email.deliverEmail(outboxDoc("new_match_m1_A"), deps(ok, tomorrow)), "sent");
+});
+
+test("a rate-limited email stays queued for the next sweep, and the sweep stops there", async () => {
+  await seedUsers();
+  await db.collection("matches").doc("m1").set({ user1_id: A, user2_id: B });
+  await email.queueEmail("new_match_m1_A", { uid: A, type: "new_match", other_uid: B, match_id: "m1" }, NOW);
+  await email.queueEmail("new_match_m1_B", { uid: B, type: "new_match", other_uid: A, match_id: "m1" }, NOW);
+  const busy = fakeMailer({ fail: new MailError("Resend 429 rate_limit_exceeded: Too many requests", "rate", 429) });
+  assert.equal(await email.drainOutbox(deps(busy)), 0);
+  for (const id of ["new_match_m1_A", "new_match_m1_B"]) {
+    const doc = (await outboxDoc(id).get()).data();
+    assert.equal(doc.status, "queued");
+    assert.equal(doc.attempts ?? 0, 0);
+  }
+  // Not a pause: the next sweep sends both.
+  const ok = fakeMailer();
+  assert.equal(await email.drainOutbox(deps(ok)), 2);
 });
