@@ -50,7 +50,7 @@ export { notifyOnContactMessage } from "./contact";
 export { indexUserSearchName, searchUsers } from "./search";
 export { notifyAdminOnSignup } from "./signup";
 export { sendQueuedEmail, emailPreferences } from "./email";
-export { runEmailSchedule, queueWeeklyLikesDigest } from "./emailSchedule";
+export { runEmailSchedule, queueWeeklyLikesDigest, queueVerificationReminderEmails } from "./emailSchedule";
 export {
   createTransaction,
   verifyTransaction,

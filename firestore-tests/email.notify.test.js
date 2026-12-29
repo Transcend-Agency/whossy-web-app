@@ -96,7 +96,7 @@ test.after(async () => {
 });
 
 test("the email functions are exported for deploy", () => {
-  for (const name of ["sendQueuedEmail", "emailPreferences", "runEmailSchedule", "queueWeeklyLikesDigest"]) {
+  for (const name of ["sendQueuedEmail", "emailPreferences", "runEmailSchedule", "queueWeeklyLikesDigest", "queueVerificationReminderEmails"]) {
     assert.ok(fns[name], `${name} missing from functions/lib/index.js`);
   }
 });
@@ -465,4 +465,144 @@ test("a rate-limited email stays queued for the next sweep, and the sweep stops 
   // Not a pause: the next sweep sends both.
   const ok = fakeMailer();
   assert.equal(await email.drainOutbox(deps(ok)), 2);
+});
+
+// ---- photo verification ------------------------------------------------------------
+
+// Ada finished her profile `age` ago and has not sent a selfie.
+async function newMember(age, extra = {}) {
+  await db.collection("users").doc(A).set(user("Ada", { created_at: ago(age), has_completed_onboarding: true, ...extra }));
+}
+
+test("a member who never verified is reminded a day and three days after signing up, once each", async () => {
+  await newMember(25 * HOUR);
+  assert.equal(await schedule.queueVerificationReminders(NOW), 1);
+  assert.equal(await schedule.queueVerificationReminders(NOW), 0, "a second sweep queues nothing new");
+  const [first] = await allOutbox();
+  assert.equal(first.id, `verify_reminder_1_${A}`);
+  assert.equal(first.uid, A);
+  assert.equal(first.step, 1);
+  assert.equal(first.priority, "digest", "sent from the day's spare room, after urgent emails");
+
+  const later = new Date(NOW.getTime() + 48 * HOUR);
+  assert.equal(await schedule.queueVerificationReminders(later), 1);
+  assert.ok(await outboxDoc(`verify_reminder_2_${A}`).get().then((d) => d.exists));
+
+  const muchLater = new Date(NOW.getTime() + 10 * 24 * HOUR);
+  assert.equal(await schedule.queueVerificationReminders(muchLater), 0, "then the reminders stop");
+});
+
+test("a member first seen at day three gets only the second reminder", async () => {
+  await newMember(73 * HOUR);
+  assert.equal(await schedule.queueVerificationReminders(NOW), 1);
+  const [item] = await allOutbox();
+  assert.equal(item.id, `verify_reminder_2_${A}`);
+});
+
+for (const [label, extra, age] of [
+  ["they signed up less than a day ago", {}, 10 * HOUR],
+  ["they have not finished their profile", { has_completed_onboarding: false }, 25 * HOUR],
+  ["their selfie is waiting for review", { face_verification: { status: "pending_review", photo: "https://x/s.jpg" } }, 25 * HOUR],
+  ["they are verified", { face_verification: { status: "approved", photo: "https://x/s.jpg" } }, 25 * HOUR],
+  ["they are banned", { is_banned: true }, 25 * HOUR],
+]) {
+  test(`no verification reminder when ${label}`, async () => {
+    await newMember(age, extra);
+    assert.equal(await schedule.queueVerificationReminders(NOW), 0);
+  });
+}
+
+test("the first reminder welcomes the member by name and links to their profile", async () => {
+  await newMember(25 * HOUR);
+  await schedule.queueVerificationReminders(NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`verify_reminder_1_${A}`), deps(mailer)), "sent");
+  const [message] = mailer.sent;
+  assert.equal(message.to, "ada@example.com");
+  assert.equal(message.subject, "Verify your photo to start chatting");
+  assert.match(message.text, /Welcome to Whossy, Ada!/);
+  assert.match(message.html, /Verify my photo/);
+  assert.match(message.html, /https:\/\/whossy\.com\/dashboard\/user-profile/);
+  assert.match(message.html, /Ada\.jpg/, "shows the member's own photo");
+});
+
+test("a reminder to a member whose selfie was declined asks for a new one", async () => {
+  await newMember(73 * HOUR, { face_verification: { status: "rejected", photo: "https://x/s.jpg" } });
+  await schedule.queueVerificationReminders(NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`verify_reminder_2_${A}`), deps(mailer)), "sent");
+  assert.equal(mailer.sent[0].subject, "Your Whossy profile is waiting");
+  assert.match(mailer.sent[0].text, /last selfie wasn't approved/);
+});
+
+test("a reminder is dropped if the member sent a selfie before it went out", async () => {
+  await newMember(25 * HOUR);
+  await schedule.queueVerificationReminders(NOW);
+  await db.collection("users").doc(A).update({ face_verification: { status: "pending_review", photo: "https://x/s.jpg" } });
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`verify_reminder_1_${A}`), deps(mailer)), "skipped");
+  assert.equal(mailer.sent.length, 0);
+  assert.equal((await outboxDoc(`verify_reminder_1_${A}`).get()).get("reason"), "verified_or_pending");
+});
+
+test("an approved selfie is confirmed by email", async () => {
+  await newMember(5 * HOUR, { face_verification: { status: "approved", photo: "https://x/s.jpg" } });
+  await email.queueEmail(`verification_approved_${A}_1`, { uid: A, type: "verification_approved", cycle: 1 }, NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`verification_approved_${A}_1`), deps(mailer)), "sent");
+  assert.equal(mailer.sent[0].subject, "You're verified!");
+  assert.match(mailer.sent[0].text, /can now like and message people/);
+  assert.match(mailer.sent[0].html, /https:\/\/whossy\.com\/dashboard\/explore/);
+});
+
+test("a declined selfie is emailed with the reviewer's reason, escaped", async () => {
+  await newMember(5 * HOUR, {
+    face_verification: { status: "rejected", photo: "https://x/s.jpg", rejection_reason: "Face <b>not</b> visible." },
+  });
+  await email.queueEmail(`verification_rejected_${A}_1`, { uid: A, type: "verification_rejected", cycle: 1 }, NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`verification_rejected_${A}_1`), deps(mailer)), "sent");
+  const [message] = mailer.sent;
+  assert.equal(message.subject, "Your selfie wasn't approved");
+  assert.match(message.text, /The reviewer said: "Face <b>not<\/b> visible"\./);
+  assert.ok(!message.html.includes("<b>not</b>"), "the reason is escaped in the HTML");
+  assert.match(message.html, /Try again/);
+});
+
+test("a decision email is dropped if the decision changed before it went out", async () => {
+  await newMember(5 * HOUR, { face_verification: { status: "revoked", photo: "https://x/s.jpg" } });
+  await email.queueEmail(`verification_approved_${A}_1`, { uid: A, type: "verification_approved", cycle: 1 }, NOW);
+  assert.equal(await email.deliverEmail(outboxDoc(`verification_approved_${A}_1`), deps(fakeMailer())), "skipped");
+});
+
+test("a re-verification deadline is emailed with its date, unless it was moved", async () => {
+  const deadline = Date.UTC(2027, 0, 14, 12);
+  await newMember(30 * 24 * HOUR, { reverify_by: Timestamp.fromMillis(deadline) });
+  await email.queueEmail(`reverify_required_${A}_${deadline}`, { uid: A, type: "reverify_required", cycle: deadline }, NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`reverify_required_${A}_${deadline}`), deps(mailer)), "sent");
+  assert.equal(mailer.sent[0].subject, "Verify your photo by 14 January");
+  assert.match(mailer.sent[0].text, /take a quick selfie by 14 January/);
+
+  await db.collection("users").doc(A).update({ reverify_by: Timestamp.fromMillis(deadline + 24 * HOUR) });
+  await email.queueEmail(`reverify_required_${A}_x`, { uid: A, type: "reverify_required", cycle: deadline }, NOW);
+  assert.equal(await email.deliverEmail(outboxDoc(`reverify_required_${A}_x`), deps(fakeMailer())), "skipped");
+});
+
+test("a passed deadline is emailed, unless a selfie is already in", async () => {
+  await newMember(30 * 24 * HOUR, { face_verification: { status: "revoked" } });
+  await email.queueEmail(`reverify_expired_${A}_1`, { uid: A, type: "reverify_expired", cycle: 1 }, NOW);
+  const mailer = fakeMailer();
+  assert.equal(await email.deliverEmail(outboxDoc(`reverify_expired_${A}_1`), deps(mailer)), "sent");
+  assert.equal(mailer.sent[0].subject, "Verify your photo to keep chatting");
+
+  await db.collection("users").doc(A).update({ face_verification: { status: "pending_review", photo: "https://x/s.jpg" } });
+  await email.queueEmail(`reverify_expired_${A}_2`, { uid: A, type: "reverify_expired", cycle: 2 }, NOW);
+  assert.equal(await email.deliverEmail(outboxDoc(`reverify_expired_${A}_2`), deps(fakeMailer())), "skipped");
+});
+
+test("members who turned emails off get no verification emails", async () => {
+  await newMember(25 * HOUR, { user_settings: { email_notifications: false } });
+  await schedule.queueVerificationReminders(NOW);
+  assert.equal(await email.deliverEmail(outboxDoc(`verify_reminder_1_${A}`), deps(fakeMailer())), "skipped");
 });
