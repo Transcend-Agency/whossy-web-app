@@ -1,0 +1,14 @@
+# App link files: Android (assetlinks.json) and iPhone
+# (apple-app-site-association) read these to let whossy.com/dashboard links
+# open the Whossy app. Serve both as JSON (the Apple one has no extension)
+# and cache them for an hour only, since they can change.
+<Files "apple-app-site-association">
+  ForceType application/json
+</Files>
+
+<IfModule mod_headers.c>
+  <FilesMatch "^(assetlinks\.json|apple-app-site-association)$">
+    Header set Content-Type "application/json"
+    Header set Cache-Control "public, max-age=3600"
+  </FilesMatch>
+</IfModule>
