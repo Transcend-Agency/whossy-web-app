@@ -205,7 +205,7 @@ export const notifyOnVerificationDecision = onDocumentUpdated("users/{uid}", asy
   if (!before || !after) return;
 
   const beforeStatus = (before.face_verification as { status?: string } | undefined)?.status;
-  const afterFv = after.face_verification as { status?: string; rejection_reason?: string } | undefined;
+  const afterFv = after.face_verification as { status?: string; rejection_reason?: string; reviewed_at?: unknown } | undefined;
   const afterStatus = afterFv?.status;
   if (beforeStatus === afterStatus) return;
   if (afterStatus !== "approved" && afterStatus !== "rejected") return;
@@ -230,5 +230,15 @@ export const notifyOnVerificationDecision = onDocumentUpdated("users/{uid}", asy
   });
 
   await sendPush(uid, title, body, { type: "verification", verificationStatus: afterStatus });
+
+  // The decision by email too. Its time names the email, so each decision is
+  // emailed once however often this trigger runs.
+  const decidedMs =
+    afterFv?.reviewed_at instanceof Timestamp ? afterFv.reviewed_at.toMillis() : Date.parse(event.time) || Date.now();
+  await queueEmailSafely(`verification_${afterStatus}_${uid}_${decidedMs}`, {
+    uid,
+    type: afterStatus === "approved" ? "verification_approved" : "verification_rejected",
+    cycle: decidedMs,
+  });
   logger.info(`notifyOnVerificationDecision: ${uid} → ${afterStatus}`);
 });

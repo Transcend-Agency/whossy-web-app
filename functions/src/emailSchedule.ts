@@ -13,6 +13,10 @@
  * The sweep then sends whatever is waiting in the queue (see email.ts).
  * Likes are counted per member per week as they happen, and a digest goes out
  * on Monday mornings, Lagos time.
+ *
+ * Members who finished their profile but never verified their photo get two
+ * reminders, a day and three days after signing up, found by an hourly
+ * sweep. Like the digest, they are sent only from the day's spare room.
  */
 
 import { onSchedule } from "firebase-functions/v2/scheduler";
@@ -21,7 +25,7 @@ import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { participantsOf } from "./chatId";
 import { RESEND_API_KEY } from "./mail";
-import { drainOutbox, liveDeps, queueEmail, queueEmailSafely } from "./email";
+import { drainOutbox, liveDeps, needsVerification, queueEmail, queueEmailSafely } from "./email";
 
 const HOUR_MS = 60 * 60 * 1000;
 const HOLD_WINDOW_MS = 48 * HOUR_MS;
@@ -32,6 +36,11 @@ export const INVITE_DELAY_MINUTES = 15;
 export const EXPIRING_AFTER_HOURS = 36;
 /** The chat-closing reminder, this long before the window ends. */
 export const WINDOW_ENDING_HOURS = 8;
+/** The two verification reminders, this many hours after signing up. */
+export const VERIFY_REMINDER_HOURS = [24, 72] as const;
+/** How far past each mark a member is still picked up, so a missed or late
+ *  sweep loses nobody. Wider than the hourly sweep on purpose. */
+const VERIFY_REMINDER_WINDOW_HOURS = 6;
 /** Queue entries older than this are deleted. */
 export const OUTBOX_KEEP_DAYS = 30;
 
@@ -128,6 +137,34 @@ export async function queueHoldExpiredEmails(
   );
 }
 
+// ---- verification reminders ----------------------------------------------------
+
+/**
+ * Queues a reminder for each member who signed up about a day (first
+ * reminder) or three days (second) ago, finished their profile, and has not
+ * sent a selfie that was approved or is waiting for review. Each reminder
+ * goes to a member once at most. Returns how many were newly queued.
+ */
+export async function queueVerificationReminders(now = new Date()): Promise<number> {
+  const nowMs = now.getTime();
+  let queued = 0;
+  for (const [index, hours] of VERIFY_REMINDER_HOURS.entries()) {
+    const step = index + 1;
+    const signedUp = await db()
+      .collection("users")
+      .where("created_at", "<=", Timestamp.fromMillis(nowMs - hours * HOUR_MS))
+      .where("created_at", ">", Timestamp.fromMillis(nowMs - (hours + VERIFY_REMINDER_WINDOW_HOURS) * HOUR_MS))
+      .get();
+    for (const doc of signedUp.docs) {
+      const user = doc.data();
+      if (user.has_completed_onboarding !== true || user.is_banned === true || !needsVerification(user)) continue;
+      const request = { uid: doc.id, type: "verify_reminder" as const, priority: "digest" as const, step };
+      if (await queueEmail(`verify_reminder_${step}_${doc.id}`, request, now)) queued++;
+    }
+  }
+  return queued;
+}
+
 // ---- weekly likes digest ----------------------------------------------------------
 
 /** The Monday (Lagos time, UTC+1, no daylight saving) that starts `d`'s week. */
@@ -187,6 +224,13 @@ export const runEmailSchedule = onSchedule(
     if (queued || sent) logger.info(`runEmailSchedule: queued ${queued}, sent ${sent}`);
   }
 );
+
+/** Finds members due a verification reminder. Sending is left to
+ *  runEmailSchedule, which sends reminders from the day's spare room. */
+export const queueVerificationReminderEmails = onSchedule({ schedule: "every 1 hours", timeoutSeconds: 120 }, async () => {
+  const queued = await queueVerificationReminders();
+  if (queued) logger.info(`queueVerificationReminderEmails: queued ${queued}`);
+});
 
 export const queueWeeklyLikesDigest = onSchedule(
   { schedule: "every monday 10:00", timeZone: "Africa/Lagos", secrets: [RESEND_API_KEY], timeoutSeconds: 300 },

@@ -4,7 +4,8 @@
  * Some accounts were approved from the admin dashboard with no selfie on
  * file. Rather than lock them out the day that is cleaned up, the repair
  * script gives each a `reverify_by` date. This module tells the user when
- * the date is set and ends their approval once it passes without a selfie.
+ * the date is set and ends their approval once it passes without a selfie,
+ * by push and in-app notification and by email (see email.ts).
  */
 
 import { onDocumentUpdated } from "firebase-functions/v2/firestore";
@@ -14,6 +15,7 @@ import * as admin from "firebase-admin";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { sendPush } from "./push";
 import { addNotification } from "./notifications";
+import { queueEmailSafely } from "./email";
 
 const db = () => admin.firestore();
 
@@ -40,6 +42,11 @@ export const notifyOnReverificationRequired = onDocumentUpdated("users/{uid}", a
     "Verify your photo",
     `Take a quick selfie by ${by} to keep liking and messaging on Whossy.`
   );
+  if (after instanceof Timestamp) await queueEmailSafely(`reverify_required_${event.params.uid}_${after.toMillis()}`, {
+    uid: event.params.uid,
+    type: "reverify_required",
+    cycle: after.toMillis(),
+  });
 });
 
 export const enforceReverification = onSchedule("every 24 hours", async () => {
@@ -55,6 +62,7 @@ export const enforceReverification = onSchedule("every 24 hours", async () => {
       continue;
     }
 
+    const deadline = doc.get("reverify_by") as Timestamp | undefined;
     await doc.ref.update({
       is_approved: false,
       "face_verification.status": "revoked",
@@ -65,6 +73,13 @@ export const enforceReverification = onSchedule("every 24 hours", async () => {
       "Verification needed",
       "Take a selfie to start liking and messaging again."
     );
+    if (deadline instanceof Timestamp) {
+      await queueEmailSafely(`reverify_expired_${doc.id}_${deadline.toMillis()}`, {
+        uid: doc.id,
+        type: "reverify_expired",
+        cycle: deadline.toMillis(),
+      });
+    }
     logger.info(`enforceReverification: approval ended for ${doc.id}`);
   }
 });
