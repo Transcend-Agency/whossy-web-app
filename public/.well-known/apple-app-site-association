@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["33Q5PM8585.com.whossy.whossyApp"],
+        "components": [
+          { "/": "/dashboard" },
+          { "/": "/dashboard/*" }
+        ],
+        "appID": "33Q5PM8585.com.whossy.whossyApp",
+        "paths": ["/dashboard", "/dashboard/*"]
+      }
+    ]
+  }
+}

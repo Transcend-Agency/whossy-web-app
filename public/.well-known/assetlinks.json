@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.whossy.whossy_app",
+      "sha256_cert_fingerprints": [
+        "E1:56:31:0B:7D:39:12:4E:E5:10:7B:34:01:49:31:5A:C8:B0:4B:FF:FA:09:9E:2D:F3:F1:C7:44:86:9D:BA:51"
+      ]
+    }
+  }
+]
