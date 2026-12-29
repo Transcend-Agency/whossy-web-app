@@ -32,6 +32,12 @@ async function notificationsFor(uid) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+/** The member's queued emails, or null while there are none yet. */
+async function emailsFor(uid) {
+  const snap = await db.collection("emailOutbox").where("uid", "==", uid).get();
+  return snap.empty ? null : snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 async function seedUser(uid, data) {
   await db.collection("users").doc(uid).set({ first_name: "Test", photos: [], ...data });
 }
@@ -152,6 +158,11 @@ test("verification approval notifies the submitter", async () => {
 
   assert.equal(notes[0].type, "verification");
   assert.equal(notes[0].verificationStatus, "approved");
+
+  const emails = await waitFor(() => emailsFor("iris"));
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].type, "verification_approved");
+  assert.match(emails[0].id, /^verification_approved_iris_\d+$/);
 });
 
 test("verification rejection includes the reason", async () => {
@@ -173,6 +184,19 @@ test("verification rejection includes the reason", async () => {
 
   assert.equal(notes[0].verificationStatus, "rejected");
   assert.match(notes[0].body, /Face not clearly visible/);
+
+  const emails = await waitFor(() => emailsFor("jack"));
+  assert.equal(emails[0].type, "verification_rejected");
+});
+
+test("a re-verification deadline being set queues its email", async () => {
+  await seedUser("rory", { first_name: "Rory" });
+  const deadline = admin.firestore.Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await db.collection("users").doc("rory").update({ reverify_by: deadline });
+
+  const emails = await waitFor(() => emailsFor("rory"));
+  assert.equal(emails[0].id, `reverify_required_rory_${deadline.toMillis()}`);
+  assert.equal(emails[0].cycle, deadline.toMillis());
 });
 
 test("a self-revoke (approved -> revoked) does not notify — that's the user's own action", async () => {
@@ -188,6 +212,7 @@ test("a self-revoke (approved -> revoked) does not notify — that's the user's 
 
   await new Promise((r) => setTimeout(r, 3000));
   assert.equal((await notificationsFor("kim")).length, 0);
+  assert.equal(await emailsFor("kim"), null, "and no email");
 });
 
 test("an unrelated profile-field edit does not spuriously notify", async () => {

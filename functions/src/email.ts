@@ -5,7 +5,9 @@
  * recipient replies inside 48 hours, so the time-sensitive moments of a chat
  * also go out by email: the invitation, the 12-hours-left warning, "they
  * replied", the chat window closing, the refund, the missed chat. Matches and
- * a weekly likes digest go out too.
+ * a weekly likes digest go out too, and so does photo verification: two
+ * reminders for members who never verified, the reviewer's decision, and the
+ * re-verification deadline being set and passing.
  *
  * Mail goes out through Resend (see mail.ts and its RESEND_API_KEY secret)
  * from notifications@updates.whossy.com, with replies going to support.
@@ -63,7 +65,12 @@ export type EmailType =
   | "credit_refunded"
   | "missed_connection"
   | "new_match"
-  | "likes_digest";
+  | "likes_digest"
+  | "verify_reminder"
+  | "verification_approved"
+  | "verification_rejected"
+  | "reverify_required"
+  | "reverify_expired";
 
 /** After this long in the queue an email is out of date and is dropped. */
 const MAX_AGE_MS: Record<EmailType, number> = {
@@ -75,6 +82,11 @@ const MAX_AGE_MS: Record<EmailType, number> = {
   missed_connection: 72 * HOUR_MS,
   new_match: 72 * HOUR_MS,
   likes_digest: 72 * HOUR_MS,
+  verify_reminder: 48 * HOUR_MS,
+  verification_approved: 72 * HOUR_MS,
+  verification_rejected: 72 * HOUR_MS,
+  reverify_required: 72 * HOUR_MS,
+  reverify_expired: 72 * HOUR_MS,
 };
 
 export type Priority = "urgent" | "digest";
@@ -87,8 +99,11 @@ export type EmailRequest = {
   other_uid?: string;
   chat_id?: string;
   match_id?: string;
-  /** Millis that identify the chat cycle or window the email is about. */
+  /** Millis that identify the chat cycle or window the email is about; for
+   *  verification emails, the decision's time or the deadline. */
   cycle?: number;
+  /** Which verification reminder this is: 1 or 2. */
+  step?: number;
   /** Whether a credit was held for the chat cycle. */
   credit_held?: boolean;
   like_count?: number;
@@ -184,6 +199,35 @@ function photoOf(userData: Data | undefined): string | null {
 
 const millis = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : null);
 
+export type VerificationState = "never_submitted" | "pending" | "approved" | "rejected" | "revoked";
+
+/** Where a member's photo verification stands, read the way both apps read
+ *  it (see deriveVerificationStatus in the web app). */
+export function verificationState(userData: Data): VerificationState {
+  const fv = userData.face_verification as Data | null | undefined;
+  switch (fv?.status) {
+    case "approved":
+      return "approved";
+    case "rejected":
+      return "rejected";
+    case "revoked":
+      return "revoked";
+    case "pending_review":
+      return "pending";
+  }
+  if (!fv?.photo) return "never_submitted";
+  return fv.retake_photo ? "rejected" : "approved";
+}
+
+/** True when the member still has to send a selfie before they can like and
+ *  message people. */
+export const needsVerification = (userData: Data) =>
+  ["never_submitted", "rejected", "revoked"].includes(verificationState(userData));
+
+/** A date the way the emails say it, Lagos time: "14 January". */
+const dayAndMonth = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Africa/Lagos" });
+
 const hoursLeft = (untilMs: number, nowMs: number) => Math.max(1, Math.round((untilMs - nowMs) / HOUR_MS));
 
 // ---- links ------------------------------------------------------------------
@@ -240,6 +284,10 @@ export function composeEmail({ request, me, other, chat, nowMs }: Context): Emai
   const name = firstName(other);
   const photo = photoOf(other);
   const chatButton = (label: string) => ({ label, url: appUrl("/dashboard/chat") });
+  // Verification emails are about the member's own photo, and the selfie
+  // prompt lives on their profile.
+  const myPhoto = { photo: photoOf(me), photoAlt: "Your photo" };
+  const verifyButton = { label: "Verify my photo", url: appUrl("/dashboard/user-profile") };
 
   switch (request.type) {
     case "chat_invite": {
@@ -353,6 +401,84 @@ export function composeEmail({ request, me, other, chat, nowMs }: Context): Emai
         button: { label: "See your likes", url: appUrl("/dashboard/matches") },
       };
     }
+    case "verify_reminder": {
+      const declined = verificationState(me) === "rejected";
+      const ownName = typeof me.first_name === "string" ? headerSafe(me.first_name, 40) : "";
+      const welcome = ownName ? `Welcome to Whossy, ${ownName}!` : "Welcome to Whossy!";
+      if (request.step === 2) {
+        return {
+          subject: "Your Whossy profile is waiting",
+          heading: "Nobody can hear from you yet",
+          paragraphs: [
+            declined
+              ? "Your last selfie wasn't approved, so you still can't like or message anyone on Whossy."
+              : "Your photo isn't verified yet, so you can't like or message anyone on Whossy.",
+            "Take a quick selfie to verify your photo and start connecting.",
+          ],
+          ...myPhoto,
+          button: verifyButton,
+        };
+      }
+      return {
+        subject: "Verify your photo to start chatting",
+        heading: "One quick step left",
+        paragraphs: [
+          declined
+            ? "Your last selfie wasn't approved, so you can't like or message people yet."
+            : `${welcome} Before you can like and message people, we need to check that your photos are really you.`,
+          declined ? "Take a new selfie to try again." : "It only takes a quick selfie.",
+        ],
+        ...myPhoto,
+        button: verifyButton,
+      };
+    }
+    case "verification_approved":
+      return {
+        subject: "You're verified!",
+        heading: "You're verified",
+        paragraphs: ["Your selfie has been approved.", "You can now like and message people on Whossy."],
+        ...myPhoto,
+        button: { label: "Start exploring", url: appUrl("/dashboard/explore") },
+      };
+    case "verification_rejected": {
+      const fv = me.face_verification as Data | undefined;
+      const raw = typeof fv?.rejection_reason === "string" ? fv.rejection_reason.trim().slice(0, 300) : "";
+      const reason = raw.replace(/[.!\s]+$/, "");
+      return {
+        subject: "Your selfie wasn't approved",
+        heading: "Let's try that again",
+        paragraphs: [
+          reason ? `Your selfie wasn't approved. The reviewer said: "${reason}".` : "Your selfie wasn't approved.",
+          "Take a new selfie to try again. Until then, you can't like or message people on Whossy.",
+        ],
+        ...myPhoto,
+        button: { label: "Try again", url: appUrl("/dashboard/user-profile") },
+      };
+    }
+    case "reverify_required": {
+      const by = dayAndMonth(request.cycle ?? nowMs);
+      return {
+        subject: `Verify your photo by ${by}`,
+        heading: "Please verify your photo",
+        paragraphs: [
+          `To keep liking and messaging on Whossy, take a quick selfie by ${by}.`,
+          "We ask every member to verify, so everyone knows the people they meet are real.",
+        ],
+        ...myPhoto,
+        button: verifyButton,
+      };
+    }
+    case "reverify_expired":
+      return {
+        subject: "Verify your photo to keep chatting",
+        heading: "Verification needed",
+        paragraphs: [
+          "The date to verify your photo has passed, so you can't like or message people for now.",
+          "Take a quick selfie to get going again.",
+        ],
+        ...myPhoto,
+        button: verifyButton,
+      };
   }
 }
 
@@ -462,6 +588,30 @@ async function prepare(request: EmailRequest, createdMs: number, deps: DeliverDe
       default:
         break;
     }
+  }
+
+  const verification = verificationState(me);
+  switch (request.type) {
+    case "verify_reminder":
+      if (me.has_completed_onboarding !== true || !needsVerification(me)) return { skip: "verified_or_pending" };
+      break;
+    case "verification_approved":
+      if (verification !== "approved") return { skip: "decision_changed" };
+      break;
+    case "verification_rejected":
+      if (verification !== "rejected") return { skip: "decision_changed" };
+      break;
+    case "reverify_required":
+      // The deadline was moved or lifted, or a selfie is already in.
+      if (millis(me.reverify_by) !== request.cycle || (request.cycle ?? 0) <= nowMs || verification === "pending") {
+        return { skip: "deadline_changed" };
+      }
+      break;
+    case "reverify_expired":
+      if (!needsVerification(me)) return { skip: "verified_or_pending" };
+      break;
+    default:
+      break;
   }
 
   if (request.type === "new_match" && request.match_id) {
@@ -701,7 +851,7 @@ export const emailPreferences = onRequest(async (req, res) => {
   res.send(
     page(
       "Turn off Whossy emails?",
-      P("You'll stop getting emails about chats, matches and likes. Notifications in the app are not affected.") +
+      P("You'll stop getting emails about chats, matches, likes and photo verification. Notifications in the app are not affected.") +
         `<form method="post" action="?u=${encodeURIComponent(uid)}&amp;t=${encodeURIComponent(
           token
         )}"><button type="submit" style="background:#F0174B;color:#fff;border:0;border-radius:999px;font-size:16px;font-weight:bold;padding:14px 32px;cursor:pointer">Turn off emails</button></form>`
